@@ -1,0 +1,65 @@
+# Line (Android app), V2 Stage 1
+
+The native version of Line. It talks to the **same server** as the web app
+(`https://line-wsrd.onrender.com`), so the server needs no changes for this stage.
+
+**What works in Stage 1:** pick a name, see who is online, call, ring, accept or decline,
+mute, speaker, end. Ringing uses the phone's own sound and vibration, and the screen stays
+on during a call.
+
+**Not yet (Stage 2):** ringing when the app is closed or the phone is locked. For now the
+app must be open on the screen to receive a call, the same as the web version.
+
+## Build it in the cloud (no Android Studio needed)
+
+Expo's build service (EAS) builds the APK on their servers, so the laptop only uploads the project.
+
+Run these one at a time in the `start.bat` window, inside the `line-app` folder:
+
+1. `npm install` (takes a few minutes the first time)
+2. `npx eas-cli login` (your Expo account)
+3. `npx eas-cli init` (answer Yes to create the project)
+4. `npx eas-cli build --profile preview --platform android`
+
+On the first build it asks about the Android keystore: let EAS generate it. The build waits in a
+queue on the free plan, so it can take from ten minutes to a good while. When it finishes you get a
+link and a QR code. Open the link **on the phone**, download the APK and install it
+(allow "install from this source" for the browser when Android asks).
+
+The `preview` build runs on its own, with no laptop needed. Each code change needs a new build.
+
+## Optional: live reload while developing
+
+1. Build with `--profile development` instead, and install that APK.
+2. `npm start` on the laptop, with phone and laptop on the same Wi-Fi.
+3. Open the Line dev app on the phone and pick the laptop from the list.
+
+Some office Wi-Fi networks block devices from seeing each other. If the phone can't find the laptop, use the `preview` build instead.
+
+## Checks you can run
+
+```
+npm run typecheck
+npm test
+```
+
+`npm test` starts the real Line server from `../line` (set `LINE_SERVER_DIR` if it is somewhere
+else) and runs the call logic against it: sign-in, presence, ringing, accept, decline, cancel,
+timeout, busy, token, leaving a call, and signing in twice.
+
+## Changing the server address
+
+On the sign-in screen tap **Server address**, type the new address and tap **Save and reconnect**.
+The default is set in `app.json` under `extra.defaultServer`.
+
+## Files
+
+- `src/line.ts` all the call logic, no native code
+- `src/platform.ts` phone microphone permission, ringtone, vibration, keep-awake
+- `src/livekitRoom.ts` the LiveKit audio room and speaker switch
+- `App.tsx` the screens
+- `app.json`, `eas.json` app and build settings (camera and overlay permissions are blocked on purpose)
+
+## Before you hand the laptop back
+
+`npx eas-cli logout`, then delete `%USERPROFILE%\.expo`, along with `C:\dev-dan`.
