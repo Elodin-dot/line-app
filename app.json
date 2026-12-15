@@ -28,7 +28,9 @@
         "android.permission.USE_FULL_SCREEN_INTENT",
         "android.permission.FOREGROUND_SERVICE",
         "android.permission.FOREGROUND_SERVICE_MICROPHONE",
-        "android.permission.RECEIVE_BOOT_COMPLETED"
+        "android.permission.RECEIVE_BOOT_COMPLETED",
+        "android.permission.CAMERA",
+        "android.permission.SYSTEM_ALERT_WINDOW"
       ],
       "blockedPermissions": [
         "android.permission.CAMERA",
@@ -64,7 +66,10 @@
       ]
     ],
     "extra": {
-      "defaultServer": "https://call.projectline.name.ng"
+      "defaultServer": "https://call.projectline.name.ng",
+      "eas": {
+        "projectId": "911baa03-09de-4394-8ca7-8e939e078a64"
+      }
     }
   }
 }
