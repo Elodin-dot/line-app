@@ -1,11 +1,13 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import Constants from 'expo-constants';
+import * as SecureStore from 'expo-secure-store';
 import { StatusBar } from 'expo-status-bar';
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import {
   ActivityIndicator,
   AppState,
   KeyboardAvoidingView,
+  Linking,
   Platform as RNPlatform,
   Pressable,
   ScrollView,
@@ -24,6 +26,35 @@ const DEFAULT_SERVER: string =
   'https://line-wsrd.onrender.com';
 const SERVER_KEY = 'line.server';
 const NAME_KEY = 'line.name';
+const PASS_KEY = 'line.passcode';
+const TIP_KEY = 'line.tipDismissed';
+
+// Saved sign-in, so the app can open straight onto a ringing call.
+async function saveCreds(name: string, passcode: string) {
+  try {
+    await SecureStore.setItemAsync(NAME_KEY, name);
+    await SecureStore.setItemAsync(PASS_KEY, passcode);
+  } catch {
+    // not saved: the person signs in again next time
+  }
+}
+async function clearCreds() {
+  try {
+    await SecureStore.deleteItemAsync(NAME_KEY);
+    await SecureStore.deleteItemAsync(PASS_KEY);
+  } catch {
+    // ignore
+  }
+}
+async function loadCreds(): Promise<{ name: string; passcode: string } | null> {
+  try {
+    const name = await SecureStore.getItemAsync(NAME_KEY);
+    if (!name) return null;
+    return { name, passcode: (await SecureStore.getItemAsync(PASS_KEY)) ?? '' };
+  } catch {
+    return null;
+  }
+}
 
 const colors = {
   bg: '#0e1116',
@@ -95,9 +126,7 @@ function LoginScreen({ controller, s }: { controller: LineController; s: LineSta
   }, [controller, server]);
 
   const pick = async (name: string) => {
-    if (controller.login(name, passcode)) {
-      await AsyncStorage.setItem(NAME_KEY, name).catch(() => {});
-    }
+    if (controller.login(name, passcode)) await saveCreds(name, passcode);
   };
 
   return (
@@ -168,7 +197,18 @@ function LoginScreen({ controller, s }: { controller: LineController; s: LineSta
 /* ---------- Contacts ---------- */
 function ContactsScreen({ controller, s }: { controller: LineController; s: LineState }) {
   const onlineSet = useMemo(() => new Set(s.online), [s.online]);
+  const reachableSet = useMemo(() => new Set(s.reachable), [s.reachable]);
   const contacts = s.people.filter((n) => n !== s.me);
+  const [tip, setTip] = useState(false);
+  useEffect(() => {
+    AsyncStorage.getItem(TIP_KEY)
+      .then((v) => setTip(v !== '1'))
+      .catch(() => setTip(true));
+  }, []);
+  const dismissTip = () => {
+    setTip(false);
+    AsyncStorage.setItem(TIP_KEY, '1').catch(() => {});
+  };
 
   return (
     <View style={{ flex: 1 }}>
@@ -183,26 +223,56 @@ function ContactsScreen({ controller, s }: { controller: LineController; s: Line
             <Text style={styles.sub}>Signed in as</Text>
             <Text style={styles.rowText}>{s.me}</Text>
           </View>
-          <Pressable onPress={() => controller.logout('')}>
+          <Pressable
+            onPress={() => {
+              void clearCreds();
+              controller.logout('');
+            }}>
             <Text style={styles.link}>Switch</Text>
           </Pressable>
         </View>
 
         {s.notice ? <Text style={styles.notice}>{s.notice}</Text> : null}
 
+        {tip ? (
+          <View style={styles.card}>
+            <Text style={styles.rowText}>Make calls ring when the app is closed</Text>
+            <Text style={styles.sub}>
+              Some phones (Oppo, Xiaomi, Vivo and others) stop apps in the background. In Settings, open Line
+              and allow it to run in the background: turn on Auto-launch or Allow background activity, and
+              set battery use to Unrestricted. Never swipe Line away from the recent apps list with the
+              force-stop option.
+            </Text>
+            <Button label="Open app settings" onPress={() => void Linking.openSettings()} />
+            <Button
+              label="Battery settings"
+              color={colors.card}
+              onPress={() =>
+                void Linking.sendIntent('android.settings.IGNORE_BATTERY_OPTIMIZATION_SETTINGS').catch(() =>
+                  Linking.openSettings()
+                )
+              }
+            />
+            <Pressable onPress={dismissTip}>
+              <Text style={styles.link}>Done, hide this</Text>
+            </Pressable>
+          </View>
+        ) : null}
+
         {contacts.map((name) => {
           const online = onlineSet.has(name);
+          const callable = online || reachableSet.has(name);
           return (
             <Pressable
               key={name}
-              style={[styles.row, !online && { opacity: 0.55 }]}
+              style={[styles.row, !callable && { opacity: 0.55 }]}
               onPress={() => controller.invite(name)}>
               <View>
                 <Avatar name={name} />
                 <View style={[styles.dot, { backgroundColor: online ? colors.green : colors.muted }]} />
               </View>
               <Text style={[styles.rowText, { flex: 1 }]}>{name}</Text>
-              <Text style={[styles.tag, online && { color: colors.green }]}>{online ? 'Call' : 'Offline'}</Text>
+              <Text style={[styles.tag, callable && { color: colors.green }]}>{callable ? 'Call' : 'Offline'}</Text>
             </Pressable>
           );
         })}
@@ -289,12 +359,22 @@ export default function App() {
       } catch {
         // storage unavailable: use the default address
       }
-      if (!cancelled) await controller.loadConfig(saved || DEFAULT_SERVER);
+      if (cancelled) return;
+      const ok = await controller.loadConfig(saved || DEFAULT_SERVER);
+      if (!ok || cancelled) return;
+      // Signed in before? Go straight in (this is how a call opens from the lock screen).
+      const creds = await loadCreds();
+      if (creds && !cancelled && !controller.getState().me) controller.login(creds.name, creds.passcode);
     })();
     return () => {
       cancelled = true;
     };
   }, [controller]);
+
+  // A rejected saved sign-in (wrong passcode, name removed) is forgotten.
+  useEffect(() => {
+    if (s.loginError) void clearCreds();
+  }, [s.loginError]);
 
   // Coming back to the app: reconnect right away (and retry the first load).
   useEffect(() => {

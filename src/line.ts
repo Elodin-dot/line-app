@@ -41,6 +41,11 @@ export interface Platform {
   startTone(kind: ToneKind): void;
   stopTone(): void;
   keepAwake(on: boolean): void;
+  /** Keeps the app alive (microphone) while a call is on. Optional: not needed in tests. */
+  callService?(on: boolean): void;
+  /** Gives the server this phone's push token so it can be rung when the app is closed. */
+  registerPush?(server: string, identity: string, passcode: string): Promise<void>;
+  unregisterPush?(server: string, identity: string, passcode: string): Promise<void>;
 }
 
 export interface LineState {
@@ -51,6 +56,8 @@ export interface LineState {
   passcodeRequired: boolean;
   me: string | null;
   online: string[];
+  /** People who are not connected but can be rung by a push message. */
+  reachable: string[];
   /** null when the socket is connected, otherwise the banner text. */
   banner: string | null;
   loginError: string;
@@ -100,6 +107,7 @@ export class LineController {
       passcodeRequired: false,
       me: null,
       online: [],
+      reachable: [],
       banner: null,
       loginError: '',
       notice: '',
@@ -181,13 +189,16 @@ export class LineController {
     return true;
   }
 
-  logout(message = '') {
+  logout(message = '', forget = true) {
     if (this.state.phase !== 'idle') this.leaveCall({ notify: true });
     const s = this.socket;
     this.socket = null;
     if (s) s.disconnect();
+    const { server, me } = this.state;
+    // Only a real sign-out stops the phone ringing; a replaced session keeps its token.
+    if (forget && me) void this.platform.unregisterPush?.(server, me, this.passcode)?.catch(() => {});
     this.passcode = '';
-    this.set({ me: null, online: [], banner: null, loginError: message, notice: '' });
+    this.set({ me: null, online: [], reachable: [], banner: null, loginError: message, notice: '' });
   }
 
   /** Called when the app returns to the foreground or the network comes back. */
@@ -206,12 +217,15 @@ export class LineController {
     const mine = () => this.socket === socket;
 
     socket.on('connect', () => {
-      if (mine()) this.set({ banner: null });
+      if (!mine()) return;
+      this.set({ banner: null });
+      const me = this.state.me as string;
+      void this.platform.registerPush?.(this.state.server, me, this.passcode)?.catch(() => {});
     });
 
     socket.on('disconnect', () => {
       if (!mine()) return;
-      this.set({ banner: 'Connection lost. Reconnecting…', online: [] });
+      this.set({ banner: 'Connection lost. Reconnecting…', online: [], reachable: [] });
       if (this.state.phase !== 'idle') {
         this.leaveCall({ notify: false, message: 'Connection lost.' });
       }
@@ -225,11 +239,11 @@ export class LineController {
     });
 
     socket.on('session:replaced', () => {
-      if (mine()) this.logout('You signed in on another device, so this one was signed out.');
+      if (mine()) this.logout('You signed in on another device, so this one was signed out.', false);
     });
 
-    socket.on('presence', (data: { online?: string[] }) => {
-      if (mine()) this.set({ online: data.online || [] });
+    socket.on('presence', (data: { online?: string[]; reachable?: string[] }) => {
+      if (mine()) this.set({ online: data.online || [], reachable: data.reachable || [] });
     });
 
     socket.on('call:ringing', (data: { id: string }) => {
@@ -315,6 +329,7 @@ export class LineController {
     });
     this.platform.startTone('ringback');
     this.platform.keepAwake(true);
+    this.platform.callService?.(true);
     this.socket.emit('call:invite', { to: peer });
   }
 
@@ -337,6 +352,7 @@ export class LineController {
       connectedAt: null,
       callError: '',
     });
+    this.platform.callService?.(true);
     this.socket?.emit('call:accept', { id });
   }
 
@@ -445,6 +461,7 @@ export class LineController {
     });
     this.platform.stopTone();
     this.platform.keepAwake(false);
+    this.platform.callService?.(false);
 
     if (notify && callId && this.socket) {
       const event =

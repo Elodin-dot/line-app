@@ -24,18 +24,36 @@
         "android.permission.VIBRATE",
         "android.permission.BLUETOOTH",
         "android.permission.BLUETOOTH_CONNECT",
-        "android.permission.CAMERA",
-        "android.permission.SYSTEM_ALERT_WINDOW"
+        "android.permission.POST_NOTIFICATIONS",
+        "android.permission.USE_FULL_SCREEN_INTENT",
+        "android.permission.FOREGROUND_SERVICE",
+        "android.permission.FOREGROUND_SERVICE_MICROPHONE",
+        "android.permission.RECEIVE_BOOT_COMPLETED"
       ],
       "blockedPermissions": [
         "android.permission.CAMERA",
         "android.permission.SYSTEM_ALERT_WINDOW"
       ],
-      "predictiveBackGestureEnabled": false
+      "predictiveBackGestureEnabled": false,
+      "googleServicesFile": "./google-services.json"
     },
     "plugins": [
       "@livekit/react-native-expo-plugin",
       "@config-plugins/react-native-webrtc",
+      "@react-native-firebase/app",
+      [
+        "react-native-notify-kit",
+        {
+          "android": {
+            "foregroundService": {
+              "types": [
+                "microphone"
+              ]
+            }
+          }
+        }
+      ],
+      "./plugins/withLineAndroid",
       [
         "expo-build-properties",
         {
@@ -46,11 +64,7 @@
       ]
     ],
     "extra": {
-      "defaultServer": "https://line-wsrd.onrender.com",
-      "eas": {
-        "projectId": "911baa03-09de-4394-8ca7-8e939e078a64"
-      }
-    },
-    "owner": "elodindot"
+      "defaultServer": "https://call.projectline.name.ng"
+    }
   }
 }

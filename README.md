@@ -1,14 +1,27 @@
-# Line (Android app), V2 Stage 1
+# Line (Android app), V2 Stage 2
 
 The native version of Line. It talks to the **same server** as the web app
-(`https://line-wsrd.onrender.com`), so the server needs no changes for this stage.
+(`https://call.projectline.name.ng`). Stage 2 needs the matching server update (`Line-Server-V2.zip`).
 
 **What works in Stage 1:** pick a name, see who is online, call, ring, accept or decline,
 mute, speaker, end. Ringing uses the phone's own sound and vibration, and the screen stays
 on during a call.
 
-**Not yet (Stage 2):** ringing when the app is closed or the phone is locked. For now the
-app must be open on the screen to receive a call, the same as the web version.
+**New in Stage 2:**
+- **Rings when the app is closed or the phone is locked.** A push message (Firebase) wakes the
+  phone and shows a full-screen incoming call with the ringtone. The server must have push set up
+  (see the server README, "Push").
+- **Calls keep their microphone with the screen off**, using a "Call in progress" notification.
+- **Stays signed in**, so the app opens straight onto a ringing call.
+- A card on the contacts screen explains the battery and auto-launch settings that Oppo, Xiaomi and
+  Vivo phones need.
+
+**Limits:** force-stopping the app blocks all push messages until it is opened again. If the phone
+is off or offline, nothing can ring it. Google Play restricts full-screen call alerts to apps it
+treats as calling apps, which matters only if you publish there.
+
+`google-services.json` (your Firebase file) must sit next to `app.json`. It is not in this zip,
+because your own copy is already in the folder.
 
 ## Build it in the cloud (no Android Studio needed)
 
@@ -55,7 +68,9 @@ The default is set in `app.json` under `extra.defaultServer`.
 ## Files
 
 - `src/line.ts` all the call logic, no native code
-- `src/platform.ts` phone microphone permission, ringtone, vibration, keep-awake
+- `src/platform.ts` microphone permission, ringtone, vibration, keep-awake, push registration
+- `src/notifications.ts` the ringing notification, the call service, push message handlers
+- `plugins/withLineAndroid.js` lets the app show over the lock screen and installs the ringtone
 - `src/livekitRoom.ts` the LiveKit audio room and speaker switch
 - `App.tsx` the screens
 - `app.json`, `eas.json` app and build settings (camera and overlay permissions are blocked on purpose)

@@ -1,15 +1,29 @@
 import { createAudioPlayer, setAudioModeAsync, type AudioPlayer } from 'expo-audio';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
-import { PermissionsAndroid, Platform as RNPlatform, Vibration } from 'react-native';
+import { getMessaging, getToken, onTokenRefresh } from '@react-native-firebase/messaging';
+import { AppState, PermissionsAndroid, Platform as RNPlatform, Vibration } from 'react-native';
 import { io } from 'socket.io-client';
 
 import type { Platform, ToneKind } from './line';
 import { LiveKitAudioRoom } from './livekitRoom';
+import { askNotificationPermission, dismissIncomingCall, setCallService } from './notifications';
 
 const KEEP_AWAKE_TAG = 'line-call';
 
 const players: Partial<Record<ToneKind, AudioPlayer>> = {};
 let currentTone: ToneKind | null = null;
+
+function silence() {
+  if (currentTone) {
+    try {
+      players[currentTone]?.pause();
+    } catch {
+      // ignore
+    }
+    currentTone = null;
+  }
+  Vibration.cancel();
+}
 
 function playerFor(kind: ToneKind): AudioPlayer {
   let p = players[kind];
@@ -37,6 +51,18 @@ async function ensureMic(): Promise<boolean> {
   return result === PermissionsAndroid.RESULTS.GRANTED;
 }
 
+async function postToken(path: string, server: string, identity: string, passcode: string, token: string) {
+  const res = await fetch(`${server}${path}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...(passcode ? { 'x-passcode': passcode } : {}) },
+    body: JSON.stringify({ identity, token }),
+  });
+  if (!res.ok) throw new Error(`push ${path} answered ${res.status}`);
+}
+
+let stopTokenRefresh: (() => void) | null = null;
+let notifPermissionAsked = false;
+
 export const nativePlatform: Platform = {
   fetch: (input, init) => fetch(input, init),
 
@@ -55,7 +81,13 @@ export const nativePlatform: Platform = {
   ensureMic,
 
   startTone(kind) {
-    this.stopTone();
+    silence();
+    if (kind === 'incoming') {
+      // Off screen, the ringing notification makes the sound, so leave it alone.
+      if (AppState.currentState !== 'active') return;
+      // On screen, the app rings itself: stop the notification so it does not ring twice.
+      void dismissIncomingCall().catch(() => {});
+    }
     currentTone = kind;
     try {
       void setAudioModeAsync({ playsInSilentMode: true });
@@ -69,16 +101,33 @@ export const nativePlatform: Platform = {
   },
 
   stopTone() {
-    if (currentTone) {
-      try {
-        const p = players[currentTone];
-        if (p) p.pause();
-      } catch {
-        // ignore
-      }
-      currentTone = null;
+    silence();
+    void dismissIncomingCall().catch(() => {});
+  },
+
+  callService(on) {
+    void setCallService(on).catch(() => {});
+  },
+
+  async registerPush(server, identity, passcode) {
+    if (RNPlatform.OS !== 'android') return;
+    if (!notifPermissionAsked) {
+      notifPermissionAsked = true;
+      await askNotificationPermission().catch(() => false);
     }
-    Vibration.cancel();
+    const token = await getToken(getMessaging());
+    await postToken('/api/push/register', server, identity, passcode, token);
+    stopTokenRefresh?.();
+    stopTokenRefresh = onTokenRefresh(getMessaging(), (fresh: string) => {
+      void postToken('/api/push/register', server, identity, passcode, fresh).catch(() => {});
+    });
+  },
+
+  async unregisterPush(server, identity, passcode) {
+    stopTokenRefresh?.();
+    stopTokenRefresh = null;
+    const token = await getToken(getMessaging());
+    await postToken('/api/push/unregister', server, identity, passcode, token);
   },
 
   keepAwake(on) {

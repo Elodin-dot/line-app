@@ -38,7 +38,7 @@ class StubRoom implements AudioRoom {
 }
 
 function makePhone(opts: { mic?: boolean } = {}) {
-  const log = { tones: [] as string[], awake: [] as boolean[], rooms: [] as StubRoom[] };
+  const log = { tones: [] as string[], awake: [] as boolean[], rooms: [] as StubRoom[], service: [] as boolean[], push: [] as string[] };
   const platform: Platform = {
     fetch: (i, init) => fetch(i, init),
     createSocket: (server, auth) => io(server, { auth, forceNew: true, transports: ['websocket'] }) as any,
@@ -47,6 +47,9 @@ function makePhone(opts: { mic?: boolean } = {}) {
     startTone: (k: ToneKind) => { log.tones.push('start:' + k); },
     stopTone: () => { log.tones.push('stop'); },
     keepAwake: (on) => { log.awake.push(on); },
+    callService: (on) => { log.service.push(on); },
+    registerPush: async (_s, id) => { log.push.push('register:' + id); },
+    unregisterPush: async (_s, id) => { log.push.push('unregister:' + id); },
   };
   const c = new LineController(platform, SERVER, { noticeMs: 60000 });
   return { c, log };
@@ -263,4 +266,36 @@ test('signing in on a second device signs the first one out', async () => {
   assert.match(first.c.getState().loginError, /another device/);
   assert.equal(second.c.getState().me, 'Daniel');
   second.c.logout('');
+});
+
+test('push token is registered on sign-in and removed on sign-out', async () => {
+  const a = await signedIn('Daniel');
+  await until(() => a.log.push.includes('register:Daniel'), 'registered');
+  a.c.logout('');
+  await until(() => a.log.push.includes('unregister:Daniel'), 'unregistered');
+});
+
+test('a session replaced by another device keeps its push token', async () => {
+  const first = await signedIn('Daniel');
+  const second = await signedIn('Daniel');
+  await until(() => first.c.getState().me === null, 'first signed out');
+  assert.equal(first.log.push.includes('unregister:Daniel'), false);
+  second.c.logout('');
+});
+
+test('the call service (keeps the mic alive) runs for the whole call', async () => {
+  const a = await signedIn('Daniel');
+  const b = await signedIn('Moses');
+  await until(() => a.c.getState().online.includes('Moses'), 'presence');
+  await a.c.invite('Moses');
+  assert.deepEqual(a.log.service, [true]);
+  await until(() => b.c.getState().phase === 'ringing-in', 'rings');
+  await b.c.accept();
+  assert.deepEqual(b.log.service, [true]);
+  await until(() => a.c.getState().phase === 'connecting', 'caller sees the answer');
+  a.c.end();
+  assert.equal(a.log.service.at(-1), false);
+  await until(() => b.c.getState().phase === 'idle', 'ended');
+  assert.equal(b.log.service.at(-1), false);
+  a.c.logout(''); b.c.logout('');
 });
