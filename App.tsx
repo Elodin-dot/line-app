@@ -233,6 +233,7 @@ function ContactsScreen({ controller, s }: { controller: LineController; s: Line
         </View>
 
         {s.notice ? <Text style={styles.notice}>{s.notice}</Text> : null}
+        {s.pushStatus ? <Text style={styles.sub}>{s.pushStatus}</Text> : null}
 
         {tip ? (
           <View style={styles.card}>

@@ -58,6 +58,8 @@ export interface LineState {
   online: string[];
   /** People who are not connected but can be rung by a push message. */
   reachable: string[];
+  /** Whether this phone is registered to be rung while the app is closed (empty when unknown). */
+  pushStatus: string;
   /** null when the socket is connected, otherwise the banner text. */
   banner: string | null;
   loginError: string;
@@ -108,6 +110,7 @@ export class LineController {
       me: null,
       online: [],
       reachable: [],
+      pushStatus: '',
       banner: null,
       loginError: '',
       notice: '',
@@ -220,7 +223,18 @@ export class LineController {
       if (!mine()) return;
       this.set({ banner: null });
       const me = this.state.me as string;
-      void this.platform.registerPush?.(this.state.server, me, this.passcode)?.catch(() => {});
+      const reg = this.platform.registerPush?.(this.state.server, me, this.passcode);
+      if (reg) {
+        this.set({ pushStatus: 'Ringing when closed: checking...' });
+        reg.then(
+          () => mine() && this.set({ pushStatus: 'Ringing when closed: ready' }),
+          (err: unknown) =>
+            mine() &&
+            this.set({
+              pushStatus: `Ringing when closed: NOT ready (${err instanceof Error ? err.message : String(err)})`,
+            })
+        );
+      }
     });
 
     socket.on('disconnect', () => {

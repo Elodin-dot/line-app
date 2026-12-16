@@ -37,7 +37,7 @@ class StubRoom implements AudioRoom {
   async disconnect() { this.closed = true; }
 }
 
-function makePhone(opts: { mic?: boolean } = {}) {
+function makePhone(opts: { mic?: boolean; pushError?: string } = {}) {
   const log = { tones: [] as string[], awake: [] as boolean[], rooms: [] as StubRoom[], service: [] as boolean[], push: [] as string[] };
   const platform: Platform = {
     fetch: (i, init) => fetch(i, init),
@@ -48,7 +48,10 @@ function makePhone(opts: { mic?: boolean } = {}) {
     stopTone: () => { log.tones.push('stop'); },
     keepAwake: (on) => { log.awake.push(on); },
     callService: (on) => { log.service.push(on); },
-    registerPush: async (_s, id) => { log.push.push('register:' + id); },
+    registerPush: async (_s, id) => {
+      if (opts.pushError) throw new Error(opts.pushError);
+      log.push.push('register:' + id);
+    },
     unregisterPush: async (_s, id) => { log.push.push('unregister:' + id); },
   };
   const c = new LineController(platform, SERVER, { noticeMs: 60000 });
@@ -65,8 +68,8 @@ async function until(fn: () => boolean, label: string, ms = 4000) {
 
 let server: ChildProcess;
 const phones: ReturnType<typeof makePhone>[] = [];
-function phone(opts?: { mic?: boolean }) { const p = makePhone(opts); phones.push(p); return p; }
-async function signedIn(name: string, opts?: { mic?: boolean }) {
+function phone(opts?: { mic?: boolean; pushError?: string }) { const p = makePhone(opts); phones.push(p); return p; }
+async function signedIn(name: string, opts?: { mic?: boolean; pushError?: string }) {
   const p = phone(opts);
   assert.equal(await p.c.loadConfig(), true);
   assert.equal(p.c.login(name, PASS), true);
@@ -298,4 +301,16 @@ test('the call service (keeps the mic alive) runs for the whole call', async () 
   await until(() => b.c.getState().phase === 'idle', 'ended');
   assert.equal(b.log.service.at(-1), false);
   a.c.logout(''); b.c.logout('');
+});
+
+test('the screen says whether this phone is ready to ring when closed, and why not', async () => {
+  const ok = await signedIn('Daniel');
+  await until(() => ok.c.getState().pushStatus.endsWith('ready'), 'push ready');
+  assert.match(ok.c.getState().pushStatus, /Ringing when closed: ready/);
+  ok.c.logout('');
+
+  const bad = await signedIn('Moses', { pushError: 'notifications are blocked' });
+  await until(() => bad.c.getState().pushStatus.includes('NOT ready'), 'push not ready');
+  assert.match(bad.c.getState().pushStatus, /NOT ready \(notifications are blocked\)/);
+  bad.c.logout('');
 });

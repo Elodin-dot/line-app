@@ -62,6 +62,7 @@ async function postToken(path: string, server: string, identity: string, passcod
 
 let stopTokenRefresh: (() => void) | null = null;
 let notifPermissionAsked = false;
+let notifPermissionOk = true;
 
 export const nativePlatform: Platform = {
   fetch: (input, init) => fetch(input, init),
@@ -113,7 +114,10 @@ export const nativePlatform: Platform = {
     if (RNPlatform.OS !== 'android') return;
     if (!notifPermissionAsked) {
       notifPermissionAsked = true;
-      await askNotificationPermission().catch(() => false);
+      notifPermissionOk = await askNotificationPermission().catch(() => false);
+    }
+    if (!notifPermissionOk) {
+      throw new Error('notifications are blocked: allow them for Line in the phone settings');
     }
     const token = await getToken(getMessaging());
     await postToken('/api/push/register', server, identity, passcode, token);
