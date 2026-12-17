@@ -13,7 +13,7 @@ const ONGOING_CHANNEL = 'line-ongoing-v1';
 const CALL_PREFIX = 'call-';
 const ONGOING_ID = 'line-ongoing';
 
-async function ensureChannels() {
+export async function ensureChannels() {
   await notifee.createChannel({
     id: CALL_CHANNEL,
     name: 'Incoming calls',

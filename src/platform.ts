@@ -6,7 +6,7 @@ import { io } from 'socket.io-client';
 
 import type { Platform, ToneKind } from './line';
 import { LiveKitAudioRoom } from './livekitRoom';
-import { askNotificationPermission, dismissIncomingCall, setCallService } from './notifications';
+import { askNotificationPermission, dismissIncomingCall, ensureChannels, setCallService } from './notifications';
 
 const KEEP_AWAKE_TAG = 'line-call';
 
@@ -119,6 +119,7 @@ export const nativePlatform: Platform = {
     if (!notifPermissionOk) {
       throw new Error('notifications are blocked: allow them for Line in the phone settings');
     }
+    await ensureChannels(); // so the ringing channel exists even before the first call
     const token = await getToken(getMessaging());
     await postToken('/api/push/register', server, identity, passcode, token);
     stopTokenRefresh?.();

@@ -487,6 +487,27 @@ export class LineController {
     if (room) void room.disconnect().catch(() => {});
   }
 
+  /** Asks the server to send this phone a pretend incoming call in 10 seconds (push test). */
+  async testPush() {
+    const me = this.state.me;
+    if (!me) return;
+    try {
+      const res = await this.platform.fetch(`${this.state.server}/api/push/test`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...(this.passcode ? { 'x-passcode': this.passcode } : {}) },
+        body: JSON.stringify({ identity: me }),
+      });
+      if (res.ok) {
+        this.showNotice('Test call in 10 seconds. Lock the phone now and wait.');
+      } else {
+        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        this.showNotice(body.error || `The test could not start (${res.status}).`);
+      }
+    } catch {
+      this.showNotice('Could not reach the server.');
+    }
+  }
+
   showNotice(text: string) {
     if (this.noticeTimer) clearTimeout(this.noticeTimer);
     this.noticeTimer = null;

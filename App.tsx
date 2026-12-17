@@ -234,6 +234,7 @@ function ContactsScreen({ controller, s }: { controller: LineController; s: Line
 
         {s.notice ? <Text style={styles.notice}>{s.notice}</Text> : null}
         {s.pushStatus ? <Text style={styles.sub}>{s.pushStatus}</Text> : null}
+        <Button label="Test ringing (10 s)" color={colors.card} onPress={() => void controller.testPush()} />
 
         {tip ? (
           <View style={styles.card}>

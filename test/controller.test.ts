@@ -314,3 +314,10 @@ test('the screen says whether this phone is ready to ring when closed, and why n
   assert.match(bad.c.getState().pushStatus, /NOT ready \(notifications are blocked\)/);
   bad.c.logout('');
 });
+
+test('the ring test says so when this phone is not registered for push', async () => {
+  const a = await signedIn('John');
+  await a.c.testPush();
+  assert.match(a.c.getState().notice, /not registered/);
+  a.c.logout('');
+});
