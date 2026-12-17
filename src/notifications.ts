@@ -21,7 +21,7 @@ export async function ensureChannels() {
     visibility: AndroidVisibility.PUBLIC,
     sound: 'ringtone', // res/raw/ringtone.wav, copied in by plugins/withLineAndroid.js
     vibration: true,
-    vibrationPattern: [0, 400, 200, 400],
+    vibrationPattern: [300, 400, 200, 400],
   });
   await notifee.createChannel({
     id: ONGOING_CHANNEL,
