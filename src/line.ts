@@ -35,7 +35,7 @@ export interface SocketLike {
 
 export interface Platform {
   fetch: typeof fetch;
-  createSocket(server: string, auth: { identity: string; passcode: string }): SocketLike;
+  createSocket(server: string, auth: { token: string }): SocketLike;
   createRoom(): AudioRoom;
   ensureMic(): Promise<boolean>;
   startTone(kind: ToneKind): void;
@@ -44,17 +44,37 @@ export interface Platform {
   /** Keeps the app alive (microphone) while a call is on. Optional: not needed in tests. */
   callService?(on: boolean): void;
   /** Gives the server this phone's push token so it can be rung when the app is closed. */
-  registerPush?(server: string, identity: string, passcode: string): Promise<void>;
-  unregisterPush?(server: string, identity: string, passcode: string): Promise<void>;
+  registerPush?(server: string, sessionToken: string): Promise<void>;
+  unregisterPush?(server: string, sessionToken: string): Promise<void>;
+}
+
+export interface HistoryEntry {
+  id: string;
+  peer: string;
+  direction: 'in' | 'out';
+  outcome: 'answered' | 'missed' | 'declined' | 'cancelled';
+  /** When the call started (milliseconds since 1970). */
+  at: number;
+  /** Seconds of talking, 0 when it was not answered. */
+  duration: number;
+}
+
+export interface SearchResult {
+  username: string;
+  added: boolean;
 }
 
 export interface LineState {
   server: string;
   configLoaded: boolean;
   configError: string;
-  people: string[];
-  passcodeRequired: boolean;
+  inviteRequired: boolean;
+  /** True while a sign-in or sign-up request is running. */
+  busy: boolean;
   me: string | null;
+  /** The people this person has added. */
+  contacts: string[];
+  history: HistoryEntry[];
   online: string[];
   /** People who are not connected but can be rung by a push message. */
   reachable: string[];
@@ -78,7 +98,7 @@ const REASONS: Record<string, (who: string) => string> = {
   offline: (who) => `${who} is offline.`,
   busy: (who) => `${who} is on another call.`,
   'you-busy': () => 'You are already in a call.',
-  invalid: () => 'That call could not be placed.',
+  invalid: () => 'That person is not in your contacts.',
 };
 
 export function normalizeServer(input: string): string {
@@ -93,7 +113,7 @@ export class LineController {
   private listeners = new Set<() => void>();
   private socket: SocketLike | null = null;
   private room: AudioRoom | null = null;
-  private passcode = '';
+  private sessionToken = '';
   private noticeTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
@@ -105,9 +125,11 @@ export class LineController {
       server: normalizeServer(server),
       configLoaded: false,
       configError: '',
-      people: [],
-      passcodeRequired: false,
+      inviteRequired: false,
+      busy: false,
       me: null,
+      contacts: [],
+      history: [],
       online: [],
       reachable: [],
       pushStatus: '',
@@ -160,8 +182,7 @@ export class LineController {
       this.set({
         configLoaded: true,
         configError: '',
-        people: Array.isArray(cfg.people) ? cfg.people : [],
-        passcodeRequired: !!cfg.passcodeRequired,
+        inviteRequired: !!cfg.inviteRequired,
       });
       return true;
     } catch (e: any) {
@@ -177,19 +198,58 @@ export class LineController {
     }
   }
 
-  login(name: string, passcode: string): boolean {
-    if (!this.state.people.includes(name)) {
-      this.set({ loginError: 'That name is not allowed.' });
-      return false;
+  /** Signs in, or creates an account. Returns the saved-session details, or null on failure. */
+  async signIn(
+    mode: 'login' | 'signup',
+    username: string,
+    password: string,
+    invite = ''
+  ): Promise<{ username: string; token: string } | null> {
+    const name = username.trim();
+    if (!name || !password) {
+      this.set({ loginError: 'Enter your username and password.' });
+      return null;
     }
-    if (this.state.passcodeRequired && !passcode) {
-      this.set({ loginError: 'Enter the passcode first.' });
-      return false;
+    if (this.state.busy) return null;
+    this.set({ busy: true, loginError: '' });
+    try {
+      const res = await this.platform.fetch(`${this.state.server}/api/${mode === 'signup' ? 'signup' : 'login'}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ username: name, password, invite }),
+      });
+      const data: any = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        this.set({ busy: false, loginError: data.error || `The server answered ${res.status}.` });
+        return null;
+      }
+      this.set({ busy: false });
+      this.start(data.username, data.token);
+      return { username: data.username, token: data.token };
+    } catch {
+      this.set({ busy: false, loginError: 'Cannot reach the server. Check your internet.' });
+      return null;
     }
-    this.passcode = passcode;
-    this.set({ me: name, loginError: '', online: [], banner: 'Connecting…', notice: '' });
+  }
+
+  /** Continues a sign-in saved on this phone. */
+  restore(username: string, token: string) {
+    this.start(username, token);
+  }
+
+  private start(username: string, token: string) {
+    this.sessionToken = token;
+    this.set({
+      me: username,
+      loginError: '',
+      online: [],
+      reachable: [],
+      contacts: [],
+      history: [],
+      banner: 'Connecting…',
+      notice: '',
+    });
     this.connectSocket();
-    return true;
   }
 
   logout(message = '', forget = true) {
@@ -198,10 +258,20 @@ export class LineController {
     this.socket = null;
     if (s) s.disconnect();
     const { server, me } = this.state;
+    const token = this.sessionToken;
     // Only a real sign-out stops the phone ringing; a replaced session keeps its token.
-    if (forget && me) void this.platform.unregisterPush?.(server, me, this.passcode)?.catch(() => {});
-    this.passcode = '';
-    this.set({ me: null, online: [], reachable: [], banner: null, loginError: message, notice: '' });
+    if (forget && me && token) void this.platform.unregisterPush?.(server, token)?.catch(() => {});
+    this.sessionToken = '';
+    this.set({
+      me: null,
+      online: [],
+      reachable: [],
+      contacts: [],
+      history: [],
+      banner: null,
+      loginError: message,
+      notice: '',
+    });
   }
 
   /** Called when the app returns to the foreground or the network comes back. */
@@ -212,18 +282,15 @@ export class LineController {
 
   /* ---------- socket ---------- */
   private connectSocket() {
-    const socket = this.platform.createSocket(this.state.server, {
-      identity: this.state.me as string,
-      passcode: this.passcode,
-    });
+    const socket = this.platform.createSocket(this.state.server, { token: this.sessionToken });
     this.socket = socket;
     const mine = () => this.socket === socket;
 
     socket.on('connect', () => {
       if (!mine()) return;
       this.set({ banner: null });
-      const me = this.state.me as string;
-      const reg = this.platform.registerPush?.(this.state.server, me, this.passcode);
+      void this.loadContacts();
+      const reg = this.platform.registerPush?.(this.state.server, this.sessionToken);
       if (reg) {
         this.set({ pushStatus: 'Ringing when closed: checking...' });
         reg.then(
@@ -247,8 +314,7 @@ export class LineController {
 
     socket.on('connect_error', (err: Error) => {
       if (!mine()) return;
-      if (err.message === 'wrong passcode') this.logout('Wrong passcode.');
-      else if (err.message === 'unknown user') this.logout('That name is not allowed.');
+      if (err.message === 'please sign in') this.logout('Please sign in again.', false);
       else this.set({ banner: 'Cannot reach the server. Retrying…' });
     });
 
@@ -287,6 +353,7 @@ export class LineController {
       this.platform.stopTone();
       this.set({ phase: 'connecting', canEnd: true });
       void this.joinRoom();
+      void this.loadContacts(); // whoever you talk to is added, so refresh the list
     });
 
     socket.on('call:declined', (data: { id: string }) => {
@@ -381,15 +448,10 @@ export class LineController {
 
   /* ---------- the audio call ---------- */
   private async fetchToken(): Promise<{ token: string; url: string }> {
-    const { server, callId, me } = this.state;
-    const url =
-      `${server}/api/token?callId=${encodeURIComponent(callId as string)}` +
-      `&identity=${encodeURIComponent(me as string)}`;
-    const headers: Record<string, string> = this.passcode ? { 'x-passcode': this.passcode } : {};
-    const res = await this.platform.fetch(url, { headers });
-    const data: any = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(data.error || 'Could not start the call');
-    return data;
+    const { callId } = this.state;
+    const res = await this.api('GET', `/api/token?callId=${encodeURIComponent(callId as string)}`);
+    if (!res.ok) throw new Error(res.data.error || 'Could not start the call');
+    return res.data;
   }
 
   private peerConnected() {
@@ -489,22 +551,87 @@ export class LineController {
 
   /** Asks the server to send this phone a pretend incoming call in 10 seconds (push test). */
   async testPush() {
-    const me = this.state.me;
-    if (!me) return;
+    if (!this.state.me) return;
     try {
-      const res = await this.platform.fetch(`${this.state.server}/api/push/test`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', ...(this.passcode ? { 'x-passcode': this.passcode } : {}) },
-        body: JSON.stringify({ identity: me }),
-      });
+      const res = await this.api('POST', '/api/push/test', {});
       if (res.ok) {
         this.showNotice('Test call in 10 seconds. Lock the phone now and wait.');
       } else {
-        const body = (await res.json().catch(() => ({}))) as { error?: string };
-        this.showNotice(body.error || `The test could not start (${res.status}).`);
+        this.showNotice(res.data.error || `The test could not start (${res.status}).`);
       }
     } catch {
       this.showNotice('Could not reach the server.');
+    }
+  }
+
+  /* ---------- contacts and history ---------- */
+  private async api(
+    method: string,
+    path: string,
+    body?: unknown
+  ): Promise<{ ok: boolean; status: number; data: any }> {
+    const res = await this.platform.fetch(`${this.state.server}${path}`, {
+      method,
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${this.sessionToken}` },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const data: any = await res.json().catch(() => ({}));
+    // The saved sign-in no longer works (expired, or the account is gone).
+    if (res.status === 401 && this.sessionToken) this.logout('Please sign in again.', false);
+    return { ok: res.ok, status: res.status, data };
+  }
+
+  async loadContacts() {
+    const me = this.state.me;
+    if (!me) return;
+    try {
+      const res = await this.api('GET', '/api/me');
+      if (res.ok && this.state.me === me) this.set({ contacts: res.data.contacts || [] });
+    } catch {
+      // keep what we have; the next reconnect tries again
+    }
+  }
+
+  /** People whose username starts with `query` (2 letters or more). */
+  async searchUsers(query: string): Promise<SearchResult[]> {
+    const q = query.trim();
+    if (q.length < 2 || !this.state.me) return [];
+    try {
+      const res = await this.api('GET', `/api/users/search?q=${encodeURIComponent(q)}`);
+      return res.ok && Array.isArray(res.data.users) ? res.data.users : [];
+    } catch {
+      return [];
+    }
+  }
+
+  async addContact(username: string): Promise<boolean> {
+    try {
+      const res = await this.api('POST', '/api/contacts', { username });
+      if (res.ok) this.set({ contacts: res.data.contacts || [] });
+      else this.showNotice(res.data.error || 'Could not add that person.');
+      return res.ok;
+    } catch {
+      this.showNotice('Could not reach the server.');
+      return false;
+    }
+  }
+
+  async removeContact(username: string) {
+    try {
+      const res = await this.api('DELETE', `/api/contacts/${encodeURIComponent(username)}`);
+      if (res.ok) this.set({ contacts: res.data.contacts || [] });
+    } catch {
+      this.showNotice('Could not reach the server.');
+    }
+  }
+
+  async loadHistory() {
+    if (!this.state.me) return;
+    try {
+      const res = await this.api('GET', '/api/history');
+      if (res.ok) this.set({ history: res.data.calls || [] });
+    } catch {
+      // keep the old list
     }
   }
 

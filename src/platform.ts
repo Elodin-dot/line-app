@@ -51,11 +51,11 @@ async function ensureMic(): Promise<boolean> {
   return result === PermissionsAndroid.RESULTS.GRANTED;
 }
 
-async function postToken(path: string, server: string, identity: string, passcode: string, token: string) {
+async function postToken(path: string, server: string, sessionToken: string, token: string) {
   const res = await fetch(`${server}${path}`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', ...(passcode ? { 'x-passcode': passcode } : {}) },
-    body: JSON.stringify({ identity, token }),
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${sessionToken}` },
+    body: JSON.stringify({ token }),
   });
   if (!res.ok) throw new Error(`push ${path} answered ${res.status}`);
 }
@@ -110,7 +110,7 @@ export const nativePlatform: Platform = {
     void setCallService(on).catch(() => {});
   },
 
-  async registerPush(server, identity, passcode) {
+  async registerPush(server, sessionToken) {
     if (RNPlatform.OS !== 'android') return;
     if (!notifPermissionAsked) {
       notifPermissionAsked = true;
@@ -121,18 +121,18 @@ export const nativePlatform: Platform = {
     }
     await ensureChannels(); // so the ringing channel exists even before the first call
     const token = await getToken(getMessaging());
-    await postToken('/api/push/register', server, identity, passcode, token);
+    await postToken('/api/push/register', server, sessionToken, token);
     stopTokenRefresh?.();
     stopTokenRefresh = onTokenRefresh(getMessaging(), (fresh: string) => {
-      void postToken('/api/push/register', server, identity, passcode, fresh).catch(() => {});
+      void postToken('/api/push/register', server, sessionToken, fresh).catch(() => {});
     });
   },
 
-  async unregisterPush(server, identity, passcode) {
+  async unregisterPush(server, sessionToken) {
     stopTokenRefresh?.();
     stopTokenRefresh = null;
     const token = await getToken(getMessaging());
-    await postToken('/api/push/unregister', server, identity, passcode, token);
+    await postToken('/api/push/unregister', server, sessionToken, token);
   },
 
   keepAwake(on) {

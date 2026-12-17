@@ -78,3 +78,9 @@ The default is set in `app.json` under `extra.defaultServer`.
 ## Before you hand the laptop back
 
 `npx eas-cli logout`, then delete `%USERPROFILE%\.expo`, along with `C:\dev-dan`.
+
+## Accounts (V3)
+
+Sign up or sign in with a username and password. Add friends with **Add contact** (search by username). Recent calls
+are under **Recent calls**. Hold a contact to remove it. The sign-in is kept on the phone (secure storage), so the
+app opens straight onto a ringing call.

@@ -15,7 +15,8 @@ import {
 
 const PORT = 5071;
 const SERVER = `http://localhost:${PORT}`;
-const PASS = 'letmein';
+const INVITE = 'letmein';
+const PW = 'password123';
 const SERVER_DIR = process.env.LINE_SERVER_DIR || '/home/claude/line';
 
 class StubRoom implements AudioRoom {
@@ -48,13 +49,14 @@ function makePhone(opts: { mic?: boolean; pushError?: string } = {}) {
     stopTone: () => { log.tones.push('stop'); },
     keepAwake: (on) => { log.awake.push(on); },
     callService: (on) => { log.service.push(on); },
-    registerPush: async (_s, id) => {
+    // Called synchronously by the controller, so `c.getState().me` is still the signed-in name.
+    registerPush: async () => {
       if (opts.pushError) throw new Error(opts.pushError);
-      log.push.push('register:' + id);
+      log.push.push('register:' + c.getState().me);
     },
-    unregisterPush: async (_s, id) => { log.push.push('unregister:' + id); },
+    unregisterPush: async () => { log.push.push('unregister:' + c.getState().me); },
   };
-  const c = new LineController(platform, SERVER, { noticeMs: 60000 });
+  const c: LineController = new LineController(platform, SERVER, { noticeMs: 60000 });
   return { c, log };
 }
 
@@ -72,7 +74,7 @@ function phone(opts?: { mic?: boolean; pushError?: string }) { const p = makePho
 async function signedIn(name: string, opts?: { mic?: boolean; pushError?: string }) {
   const p = phone(opts);
   assert.equal(await p.c.loadConfig(), true);
-  assert.equal(p.c.login(name, PASS), true);
+  assert.ok(await p.c.signIn('login', name, PW), name + ' signs in');
   await until(() => p.c.getState().banner === null, name + ' connected');
   return p;
 }
@@ -81,17 +83,38 @@ before(async () => {
   server = spawn('node', ['server.js'], {
     cwd: SERVER_DIR,
     env: {
-      ...process.env, PORT: String(PORT), APP_PASSCODE: PASS, RING_TIMEOUT_MS: '1500',
+      ...process.env, PORT: String(PORT), APP_PASSCODE: INVITE, RING_TIMEOUT_MS: '1500', SIGNUPS_PER_HOUR: '1000', LOGIN_ATTEMPTS: '1000',
       LIVEKIT_API_KEY: 'devkey', LIVEKIT_API_SECRET: 'devsecretdevsecretdevsecretdevsecret',
-      LIVEKIT_URL: 'wss://example.livekit.cloud', CONTACTS: 'Daniel,Moses,John',
+      LIVEKIT_URL: 'wss://example.livekit.cloud',
     },
     stdio: 'ignore',
   });
   for (let i = 0; i < 100; i++) {
-    try { if ((await fetch(SERVER + '/api/health')).ok) return; } catch {}
+    try { if ((await fetch(SERVER + '/api/health')).ok) break; } catch {}
     await new Promise((r) => setTimeout(r, 100));
+    if (i === 99) throw new Error('server did not start');
   }
-  throw new Error('server did not start');
+  // Three people who have added each other.
+  const tokens: Record<string, string> = {};
+  for (const n of ['Daniel', 'Moses', 'John']) {
+    const res = await fetch(SERVER + '/api/signup', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ username: n, password: PW, invite: INVITE }),
+    });
+    assert.equal(res.status, 200, 'sign up ' + n);
+    tokens[n] = (await res.json()).token;
+  }
+  for (const a of Object.keys(tokens)) {
+    for (const b of Object.keys(tokens)) {
+      if (a === b) continue;
+      await fetch(SERVER + '/api/contacts', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${tokens[a]}` },
+        body: JSON.stringify({ username: b }),
+      });
+    }
+  }
 });
 
 after(() => {
@@ -99,31 +122,87 @@ after(() => {
   server.kill();
 });
 
-test('config lists people and requires the passcode', async () => {
+test('config says an invite code is needed; sign-up and sign-in report their errors', async () => {
   const p = phone();
   assert.equal(await p.c.loadConfig(), true);
-  const s = p.c.getState();
-  assert.deepEqual(s.people, ['Daniel', 'Moses', 'John']);
-  assert.equal(s.passcodeRequired, true);
-  assert.equal(p.c.login('Daniel', ''), false);
-  assert.match(p.c.getState().loginError, /passcode/i);
+  assert.equal(p.c.getState().inviteRequired, true);
+
+  assert.equal(await p.c.signIn('login', '', ''), null);
+  assert.match(p.c.getState().loginError, /enter your username/i);
+  assert.equal(await p.c.signIn('signup', 'Newcomer', PW, 'wrong'), null);
+  assert.equal(p.c.getState().loginError, 'Wrong invite code');
+  assert.equal(await p.c.signIn('signup', 'Daniel', PW, INVITE), null);
+  assert.equal(p.c.getState().loginError, 'That username is taken');
+  assert.equal(await p.c.signIn('login', 'Daniel', 'not-the-password'), null);
+  assert.equal(p.c.getState().loginError, 'Wrong username or password');
+  assert.equal(p.c.getState().busy, false);
+  assert.equal(p.c.getState().me, null);
 });
 
-test('unreachable server shows an error, and a wrong passcode signs out', async () => {
+test('unreachable server shows an error, and a rejected saved sign-in signs out', async () => {
   const bad = phone();
   assert.equal(await bad.c.loadConfig('http://localhost:1'), false);
   assert.match(bad.c.getState().configError, /cannot reach/i);
 
   const p = phone();
   await p.c.loadConfig();
-  p.c.login('Daniel', 'nope');
-  await until(() => p.c.getState().me === null && p.c.getState().loginError !== '', 'wrong passcode');
-  assert.equal(p.c.getState().loginError, 'Wrong passcode.');
+  p.c.restore('Daniel', 'not-a-real-token');
+  await until(() => p.c.getState().me === null && p.c.getState().loginError !== '', 'rejected token');
+  assert.equal(p.c.getState().loginError, 'Please sign in again.');
+});
+
+test('a new account: sign up, add a contact by search, call it, then see it in history', async () => {
+  const p = phone();
+  await p.c.loadConfig();
+  const saved = await p.c.signIn('signup', 'Esther', PW, INVITE);
+  assert.ok(saved && saved.username === 'Esther' && saved.token.length > 20);
+  await until(() => p.c.getState().banner === null, 'Esther connected');
+  assert.deepEqual(p.c.getState().contacts, []);
+
+  assert.deepEqual(await p.c.searchUsers('m'), [], 'one letter is too short');
+  assert.deepEqual(await p.c.searchUsers('mos'), [{ username: 'Moses', added: false }]);
+  assert.equal(await p.c.addContact('Moses'), true);
+  assert.deepEqual(p.c.getState().contacts, ['Moses']);
+  assert.deepEqual(await p.c.searchUsers('mos'), [{ username: 'Moses', added: true }]);
+  assert.equal(await p.c.addContact('Nobody'), false);
+
+  const m = await signedIn('Moses');
+  await until(() => p.c.getState().online.includes('Moses'), 'Esther sees Moses online');
+  await p.c.invite('Moses');
+  await until(() => m.c.getState().phase === 'ringing-in', 'Moses is rung');
+  await m.c.accept();
+  await until(() => p.c.getState().phase === 'connecting', 'Esther sees the answer');
+  p.c.end();
+  await until(() => m.c.getState().phase === 'idle', 'call over');
+
+  await p.c.loadHistory();
+  await until(() => p.c.getState().history.length === 1, 'history has the call');
+  const h = p.c.getState().history[0];
+  assert.deepEqual([h.peer, h.direction, h.outcome], ['Moses', 'out', 'answered']);
+  await m.c.loadHistory();
+  assert.deepEqual([m.c.getState().history[0].peer, m.c.getState().history[0].direction], ['Esther', 'in']);
+  await m.c.loadContacts();
+  assert.ok(m.c.getState().contacts.includes('Esther'), 'answering added the caller');
+
+  await p.c.removeContact('Moses');
+  assert.deepEqual(p.c.getState().contacts, []);
+  p.c.logout('');
+  m.c.logout('');
+});
+
+test('calling someone who is not in your contacts is refused', async () => {
+  const p = phone();
+  await p.c.loadConfig();
+  assert.ok(await p.c.signIn('signup', 'Stranger', PW, INVITE));
+  await until(() => p.c.getState().banner === null, 'connected');
+  await p.c.invite('Daniel');
+  await until(() => p.c.getState().phase === 'idle' && p.c.getState().notice !== '', 'refused');
+  assert.match(p.c.getState().notice, /not in your contacts/i);
+  p.c.logout('');
 });
 
 test('presence: contacts see who is online', async () => {
   const a = await signedIn('Daniel');
-  await until(() => a.c.getState().online.includes('Daniel'), 'self online');
   const b = await signedIn('Moses');
   await until(() => a.c.getState().online.includes('Moses'), 'Daniel sees Moses');
   b.c.logout('');
@@ -238,7 +317,7 @@ test('busy: a third person gets a busy message', async () => {
   const a = await signedIn('Daniel');
   const b = await signedIn('Moses');
   const j = await signedIn('John');
-  await until(() => a.c.getState().online.length === 3, 'presence');
+  await until(() => a.c.getState().online.length === 2, 'presence'); // Moses and John, not yourself
   await a.c.invite('Moses');
   await until(() => b.c.getState().phase === 'ringing-in', 'rings');
   await j.c.invite('Moses');

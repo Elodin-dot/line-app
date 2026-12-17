@@ -5,6 +5,7 @@ import { StatusBar } from 'expo-status-bar';
 import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   AppState,
   KeyboardAvoidingView,
   Linking,
@@ -18,39 +19,39 @@ import {
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 
-import { LineController, type LineState } from './src/line';
+import { type HistoryEntry, LineController, type LineState, type SearchResult } from './src/line';
 import { nativePlatform } from './src/platform';
 
 const DEFAULT_SERVER: string =
   (Constants.expoConfig?.extra as { defaultServer?: string } | undefined)?.defaultServer ??
   'https://line-wsrd.onrender.com';
 const SERVER_KEY = 'line.server';
-const NAME_KEY = 'line.name';
-const PASS_KEY = 'line.passcode';
+const SESSION_KEY = 'line.session';
+const OLD_KEYS = ['line.name', 'line.passcode']; // from the version that had a shared passcode
 const TIP_KEY = 'line.tipDismissed';
 
 // Saved sign-in, so the app can open straight onto a ringing call.
-async function saveCreds(name: string, passcode: string) {
+async function saveSession(username: string, token: string) {
   try {
-    await SecureStore.setItemAsync(NAME_KEY, name);
-    await SecureStore.setItemAsync(PASS_KEY, passcode);
+    await SecureStore.setItemAsync(SESSION_KEY, JSON.stringify({ username, token }));
   } catch {
     // not saved: the person signs in again next time
   }
 }
-async function clearCreds() {
+async function clearSession() {
   try {
-    await SecureStore.deleteItemAsync(NAME_KEY);
-    await SecureStore.deleteItemAsync(PASS_KEY);
+    await SecureStore.deleteItemAsync(SESSION_KEY);
+    for (const k of OLD_KEYS) await SecureStore.deleteItemAsync(k);
   } catch {
     // ignore
   }
 }
-async function loadCreds(): Promise<{ name: string; passcode: string } | null> {
+async function loadSession(): Promise<{ username: string; token: string } | null> {
   try {
-    const name = await SecureStore.getItemAsync(NAME_KEY);
-    if (!name) return null;
-    return { name, passcode: (await SecureStore.getItemAsync(PASS_KEY)) ?? '' };
+    const raw = await SecureStore.getItemAsync(SESSION_KEY);
+    if (!raw) return null;
+    const v = JSON.parse(raw);
+    return typeof v.username === 'string' && typeof v.token === 'string' ? v : null;
   } catch {
     return null;
   }
@@ -114,10 +115,13 @@ function Button({
   );
 }
 
-/* ---------- Login ---------- */
-function LoginScreen({ controller, s }: { controller: LineController; s: LineState }) {
+/* ---------- Sign in / create account ---------- */
+function AuthScreen({ controller, s }: { controller: LineController; s: LineState }) {
+  const [mode, setMode] = useState<'login' | 'signup'>('login');
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [invite, setInvite] = useState('');
   const [server, setServer] = useState(s.server);
-  const [passcode, setPasscode] = useState('');
   const [showServer, setShowServer] = useState(false);
 
   const retry = useCallback(async () => {
@@ -125,14 +129,16 @@ function LoginScreen({ controller, s }: { controller: LineController; s: LineSta
     if (ok) await AsyncStorage.setItem(SERVER_KEY, controller.getState().server).catch(() => {});
   }, [controller, server]);
 
-  const pick = async (name: string) => {
-    if (controller.login(name, passcode)) await saveCreds(name, passcode);
+  const submit = async () => {
+    const done = await controller.signIn(mode, username, password, invite);
+    if (done) await saveSession(done.username, done.token);
   };
 
+  const signup = mode === 'signup';
   return (
     <ScrollView contentContainerStyle={styles.pad} keyboardShouldPersistTaps="handled">
       <Text style={styles.title}>Line</Text>
-      <Text style={styles.sub}>Pick who you are</Text>
+      <Text style={styles.sub}>{signup ? 'Create your account' : 'Sign in'}</Text>
 
       {!s.configLoaded && !s.configError ? (
         <View style={styles.center}>
@@ -148,29 +154,51 @@ function LoginScreen({ controller, s }: { controller: LineController; s: LineSta
         </View>
       ) : null}
 
-      {s.configLoaded && s.passcodeRequired ? (
-        <TextInput
-          style={styles.input}
-          value={passcode}
-          onChangeText={setPasscode}
-          placeholder="Passcode"
-          placeholderTextColor={colors.muted}
-          secureTextEntry
-          autoCapitalize="none"
-          autoCorrect={false}
-        />
+      {s.configLoaded ? (
+        <>
+          <TextInput
+            style={styles.input}
+            value={username}
+            onChangeText={setUsername}
+            placeholder="Username"
+            placeholderTextColor={colors.muted}
+            autoCapitalize="none"
+            autoCorrect={false}
+          />
+          <TextInput
+            style={styles.input}
+            value={password}
+            onChangeText={setPassword}
+            placeholder={signup ? 'Password (at least 8 characters)' : 'Password'}
+            placeholderTextColor={colors.muted}
+            secureTextEntry
+            autoCapitalize="none"
+            autoCorrect={false}
+          />
+          {signup && s.inviteRequired ? (
+            <TextInput
+              style={styles.input}
+              value={invite}
+              onChangeText={setInvite}
+              placeholder="Invite code"
+              placeholderTextColor={colors.muted}
+              autoCapitalize="none"
+              autoCorrect={false}
+            />
+          ) : null}
+          {s.loginError ? <Text style={styles.error}>{s.loginError}</Text> : null}
+          <Button
+            label={s.busy ? 'Please wait…' : signup ? 'Create account' : 'Sign in'}
+            disabled={s.busy}
+            onPress={submit}
+          />
+          <Pressable onPress={() => setMode(signup ? 'login' : 'signup')} style={{ marginTop: 18 }}>
+            <Text style={styles.link}>
+              {signup ? 'I already have an account' : 'New here? Create an account'}
+            </Text>
+          </Pressable>
+        </>
       ) : null}
-
-      {s.configLoaded
-        ? s.people.map((name) => (
-            <Pressable key={name} style={styles.row} onPress={() => pick(name)}>
-              <Avatar name={name} />
-              <Text style={styles.rowText}>{name}</Text>
-            </Pressable>
-          ))
-        : null}
-
-      {s.loginError ? <Text style={styles.error}>{s.loginError}</Text> : null}
 
       <Pressable onPress={() => setShowServer((v) => !v)} style={{ marginTop: 28 }}>
         <Text style={styles.link}>{showServer ? 'Hide server address' : 'Server address'}</Text>
@@ -194,11 +222,132 @@ function LoginScreen({ controller, s }: { controller: LineController; s: LineSta
   );
 }
 
-/* ---------- Contacts ---------- */
+/* ---------- Home: contacts, add, history ---------- */
+function whenText(at: number) {
+  const d = new Date(at);
+  const hhmm = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  if (d.toDateString() === new Date().toDateString()) return hhmm;
+  return `${d.toLocaleDateString([], { day: 'numeric', month: 'short' })}, ${hhmm}`;
+}
+
+function historyLabel(h: HistoryEntry): { text: string; bad: boolean } {
+  const talk = formatTime(h.duration);
+  if (h.outcome === 'answered') return { text: `${h.direction === 'in' ? 'Incoming' : 'Outgoing'} · ${talk}`, bad: false };
+  if (h.outcome === 'declined') return { text: 'Declined', bad: false };
+  if (h.direction === 'in') return { text: 'Missed', bad: true };
+  return { text: h.outcome === 'cancelled' ? 'Cancelled' : 'No answer', bad: false };
+}
+
+function BackBar({ title, onBack }: { title: string; onBack: () => void }) {
+  return (
+    <View style={styles.headerRow}>
+      <Pressable onPress={onBack}>
+        <Text style={styles.link}>‹ Back</Text>
+      </Pressable>
+      <Text style={styles.rowText}>{title}</Text>
+      <View style={{ width: 48 }} />
+    </View>
+  );
+}
+
+function AddContactView({ controller, s, onBack }: { controller: LineController; s: LineState; onBack: () => void }) {
+  const [query, setQuery] = useState('');
+  const [results, setResults] = useState<SearchResult[]>([]);
+  const [searching, setSearching] = useState(false);
+
+  useEffect(() => {
+    const q = query.trim();
+    if (q.length < 2) {
+      setResults([]);
+      setSearching(false);
+      return;
+    }
+    let stale = false;
+    setSearching(true);
+    const timer = setTimeout(async () => {
+      const found = await controller.searchUsers(q);
+      if (stale) return;
+      setResults(found);
+      setSearching(false);
+    }, 300);
+    return () => {
+      stale = true;
+      clearTimeout(timer);
+    };
+  }, [controller, query]);
+
+  const add = async (name: string) => {
+    if (await controller.addContact(name)) {
+      setResults((list) => list.map((r) => (r.username === name ? { ...r, added: true } : r)));
+    }
+  };
+
+  return (
+    <ScrollView contentContainerStyle={styles.pad} keyboardShouldPersistTaps="handled">
+      <BackBar title="Add contact" onBack={onBack} />
+      {s.notice ? <Text style={styles.notice}>{s.notice}</Text> : null}
+      <TextInput
+        style={styles.input}
+        value={query}
+        onChangeText={setQuery}
+        placeholder="Search by username"
+        placeholderTextColor={colors.muted}
+        autoCapitalize="none"
+        autoCorrect={false}
+        autoFocus
+      />
+      {searching ? <ActivityIndicator color={colors.text} /> : null}
+      {!searching && query.trim().length >= 2 && results.length === 0 ? (
+        <Text style={styles.sub}>No one found with that name.</Text>
+      ) : null}
+      {query.trim().length < 2 ? <Text style={styles.sub}>Type at least 2 letters of their username.</Text> : null}
+      {results.map((r) => (
+        <View key={r.username} style={styles.row}>
+          <Avatar name={r.username} />
+          <Text style={[styles.rowText, { flex: 1 }]}>{r.username}</Text>
+          {r.added ? (
+            <Text style={[styles.tag, { color: colors.green }]}>Added</Text>
+          ) : (
+            <Pressable onPress={() => add(r.username)}>
+              <Text style={styles.link}>Add</Text>
+            </Pressable>
+          )}
+        </View>
+      ))}
+    </ScrollView>
+  );
+}
+
+function HistoryView({ controller, s, onBack }: { controller: LineController; s: LineState; onBack: () => void }) {
+  useEffect(() => {
+    void controller.loadHistory();
+  }, [controller]);
+  return (
+    <ScrollView contentContainerStyle={styles.pad}>
+      <BackBar title="Recent calls" onBack={onBack} />
+      {s.notice ? <Text style={styles.notice}>{s.notice}</Text> : null}
+      {s.history.length === 0 ? <Text style={styles.sub}>No calls yet.</Text> : null}
+      {s.history.map((h) => {
+        const label = historyLabel(h);
+        return (
+          <Pressable key={h.id} style={styles.row} onPress={() => controller.invite(h.peer)}>
+            <Avatar name={h.peer} />
+            <View style={{ flex: 1 }}>
+              <Text style={styles.rowText}>{h.peer}</Text>
+              <Text style={[styles.tag, label.bad && { color: '#ff8a8e' }]}>{label.text}</Text>
+            </View>
+            <Text style={styles.tag}>{whenText(h.at)}</Text>
+          </Pressable>
+        );
+      })}
+    </ScrollView>
+  );
+}
+
 function ContactsScreen({ controller, s }: { controller: LineController; s: LineState }) {
+  const [view, setView] = useState<'contacts' | 'add' | 'history'>('contacts');
   const onlineSet = useMemo(() => new Set(s.online), [s.online]);
   const reachableSet = useMemo(() => new Set(s.reachable), [s.reachable]);
-  const contacts = s.people.filter((n) => n !== s.me);
   const [tip, setTip] = useState(false);
   useEffect(() => {
     AsyncStorage.getItem(TIP_KEY)
@@ -210,13 +359,17 @@ function ContactsScreen({ controller, s }: { controller: LineController; s: Line
     AsyncStorage.setItem(TIP_KEY, '1').catch(() => {});
   };
 
-  return (
-    <View style={{ flex: 1 }}>
-      {s.banner ? (
-        <View style={styles.banner}>
-          <Text style={styles.bannerText}>{s.banner}</Text>
-        </View>
-      ) : null}
+  const confirmRemove = (name: string) =>
+    Alert.alert(`Remove ${name}?`, 'They will no longer be in your contact list.', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Remove', style: 'destructive', onPress: () => void controller.removeContact(name) },
+    ]);
+
+  let body;
+  if (view === 'add') body = <AddContactView controller={controller} s={s} onBack={() => setView('contacts')} />;
+  else if (view === 'history') body = <HistoryView controller={controller} s={s} onBack={() => setView('contacts')} />;
+  else
+    body = (
       <ScrollView contentContainerStyle={styles.pad}>
         <View style={styles.headerRow}>
           <View>
@@ -225,16 +378,48 @@ function ContactsScreen({ controller, s }: { controller: LineController; s: Line
           </View>
           <Pressable
             onPress={() => {
-              void clearCreds();
+              void clearSession();
               controller.logout('');
             }}>
-            <Text style={styles.link}>Switch</Text>
+            <Text style={styles.link}>Sign out</Text>
           </Pressable>
         </View>
 
+        <View style={styles.actions2}>
+          <Button label="Add contact" onPress={() => setView('add')} />
+          <Button label="Recent calls" color={colors.card} onPress={() => setView('history')} />
+        </View>
+
         {s.notice ? <Text style={styles.notice}>{s.notice}</Text> : null}
-        {s.pushStatus ? <Text style={styles.sub}>{s.pushStatus}</Text> : null}
-        <Button label="Test ringing (10 s)" color={colors.card} onPress={() => void controller.testPush()} />
+
+        {s.contacts.length === 0 ? (
+          <View style={styles.card}>
+            <Text style={styles.rowText}>No contacts yet</Text>
+            <Text style={styles.sub}>
+              Tap Add contact and search for a friend's username. Once you add them, you can call them from here.
+            </Text>
+          </View>
+        ) : null}
+
+        {s.contacts.map((name) => {
+          const online = onlineSet.has(name);
+          const callable = online || reachableSet.has(name);
+          return (
+            <Pressable
+              key={name}
+              style={[styles.row, !callable && { opacity: 0.55 }]}
+              onPress={() => controller.invite(name)}
+              onLongPress={() => confirmRemove(name)}>
+              <View>
+                <Avatar name={name} />
+                <View style={[styles.dot, { backgroundColor: online ? colors.green : colors.muted }]} />
+              </View>
+              <Text style={[styles.rowText, { flex: 1 }]}>{name}</Text>
+              <Text style={[styles.tag, callable && { color: colors.green }]}>{callable ? 'Call' : 'Offline'}</Text>
+            </Pressable>
+          );
+        })}
+        {s.contacts.length > 0 ? <Text style={styles.hint}>Hold a name to remove it.</Text> : null}
 
         {tip ? (
           <View style={styles.card}>
@@ -261,24 +446,19 @@ function ContactsScreen({ controller, s }: { controller: LineController; s: Line
           </View>
         ) : null}
 
-        {contacts.map((name) => {
-          const online = onlineSet.has(name);
-          const callable = online || reachableSet.has(name);
-          return (
-            <Pressable
-              key={name}
-              style={[styles.row, !callable && { opacity: 0.55 }]}
-              onPress={() => controller.invite(name)}>
-              <View>
-                <Avatar name={name} />
-                <View style={[styles.dot, { backgroundColor: online ? colors.green : colors.muted }]} />
-              </View>
-              <Text style={[styles.rowText, { flex: 1 }]}>{name}</Text>
-              <Text style={[styles.tag, callable && { color: colors.green }]}>{callable ? 'Call' : 'Offline'}</Text>
-            </Pressable>
-          );
-        })}
+        {s.pushStatus ? <Text style={styles.hint}>{s.pushStatus}</Text> : null}
+        <Button label="Test ringing (10 s)" color={colors.card} onPress={() => void controller.testPush()} />
       </ScrollView>
+    );
+
+  return (
+    <View style={{ flex: 1 }}>
+      {s.banner ? (
+        <View style={styles.banner}>
+          <Text style={styles.bannerText}>{s.banner}</Text>
+        </View>
+      ) : null}
+      {body}
     </View>
   );
 }
@@ -362,20 +542,21 @@ export default function App() {
         // storage unavailable: use the default address
       }
       if (cancelled) return;
-      const ok = await controller.loadConfig(saved || DEFAULT_SERVER);
-      if (!ok || cancelled) return;
+      await controller.loadConfig(saved || DEFAULT_SERVER);
+      if (cancelled) return;
       // Signed in before? Go straight in (this is how a call opens from the lock screen).
-      const creds = await loadCreds();
-      if (creds && !cancelled && !controller.getState().me) controller.login(creds.name, creds.passcode);
+      // This works even when the server is slow to answer: the banner says it is reconnecting.
+      const session = await loadSession();
+      if (session && !cancelled && !controller.getState().me) controller.restore(session.username, session.token);
     })();
     return () => {
       cancelled = true;
     };
   }, [controller]);
 
-  // A rejected saved sign-in (wrong passcode, name removed) is forgotten.
+  // A rejected saved sign-in (expired, account removed) is forgotten.
   useEffect(() => {
-    if (s.loginError) void clearCreds();
+    if (s.loginError) void clearSession();
   }, [s.loginError]);
 
   // Coming back to the app: reconnect right away (and retry the first load).
@@ -390,7 +571,7 @@ export default function App() {
   }, [controller]);
 
   let body;
-  if (!s.me) body = <LoginScreen controller={controller} s={s} />;
+  if (!s.me) body = <AuthScreen controller={controller} s={s} />;
   else if (s.phase === 'ringing-in') body = <IncomingScreen controller={controller} s={s} />;
   else if (s.phase !== 'idle') body = <CallScreen controller={controller} s={s} />;
   else body = <ContactsScreen controller={controller} s={s} />;
@@ -449,6 +630,8 @@ const styles = StyleSheet.create({
     borderWidth: 2,
     borderColor: colors.card,
   },
+  actions2: { flexDirection: 'row', gap: 12, marginBottom: 16, flexWrap: 'wrap' },
+  hint: { color: colors.muted, fontSize: 13, marginVertical: 8 },
   headerRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 18 },
   banner: { backgroundColor: '#7a5b00', paddingVertical: 8, paddingHorizontal: 16 },
   bannerText: { color: '#ffe9a8', fontSize: 14, textAlign: 'center' },
