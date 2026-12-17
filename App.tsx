@@ -542,12 +542,15 @@ export default function App() {
         // storage unavailable: use the default address
       }
       if (cancelled) return;
-      await controller.loadConfig(saved || DEFAULT_SERVER);
-      if (cancelled) return;
-      // Signed in before? Go straight in (this is how a call opens from the lock screen).
-      // This works even when the server is slow to answer: the banner says it is reconnecting.
+      const server = saved || DEFAULT_SERVER;
+      controller.setServer(server);
+      // Signed in before? Go straight in, without waiting for the server (this is how a call
+      // opens from the lock screen). If the server is asleep, the banner says it is reconnecting.
       const session = await loadSession();
       if (session && !cancelled && !controller.getState().me) controller.restore(session.username, session.token);
+      if (cancelled) return;
+      // Only the sign-in screen needs this, so it no longer holds up a saved session.
+      await controller.loadConfig(server);
     })();
     return () => {
       cancelled = true;

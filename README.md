@@ -84,3 +84,8 @@ The default is set in `app.json` under `extra.defaultServer`.
 Sign up or sign in with a username and password. Add friends with **Add contact** (search by username). Recent calls
 are under **Recent calls**. Hold a contact to remove it. The sign-in is kept on the phone (secure storage), so the
 app opens straight onto a ringing call.
+
+## V3.1
+
+- **Instant call screen.** When a ring wakes the phone, the incoming-call screen is shown straight away from the notification, without waiting for the server. A saved sign-in also starts before the server answers, so a sleeping server no longer delays it. If the server says the call is already over, the screen clears itself ("Missed call from ...").
+- **Missed-call notifications.** A "Missed call" note appears when you miss a call, one per person, and is cleared when you open the app.

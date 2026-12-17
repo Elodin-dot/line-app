@@ -10,7 +10,9 @@ import notifee, {
 // Channel settings cannot be changed after creation, so a new design needs a new id.
 const CALL_CHANNEL = 'line-calls-v1';
 const ONGOING_CHANNEL = 'line-ongoing-v1';
+const MISSED_CHANNEL = 'line-missed-v1';
 const CALL_PREFIX = 'call-';
+const MISSED_PREFIX = 'missed-';
 const ONGOING_ID = 'line-ongoing';
 
 export async function ensureChannels() {
@@ -27,6 +29,12 @@ export async function ensureChannels() {
     id: ONGOING_CHANNEL,
     name: 'Call in progress',
     importance: AndroidImportance.LOW,
+  });
+  await notifee.createChannel({
+    id: MISSED_CHANNEL,
+    name: 'Missed calls',
+    importance: AndroidImportance.DEFAULT,
+    visibility: AndroidVisibility.PUBLIC,
   });
 }
 
@@ -50,6 +58,47 @@ export async function showIncomingCall(callId: string, caller: string, ringMs: n
       fullScreenAction: { id: 'default', launchActivity: 'default' },
     },
   });
+}
+
+/** A quiet note that someone rang and was not answered. One per person, so repeats do not pile up. */
+export async function showMissedCall(caller: string, atMs?: number) {
+  await ensureChannels();
+  await notifee.displayNotification({
+    id: MISSED_PREFIX + caller.toLowerCase(),
+    title: 'Missed call',
+    body: `${caller} called you`,
+    android: {
+      channelId: MISSED_CHANNEL,
+      autoCancel: true,
+      showTimestamp: true,
+      timestamp: atMs && Number.isFinite(atMs) ? atMs : Date.now(),
+      pressAction: { id: 'default', launchActivity: 'default' },
+    },
+  });
+}
+
+/** Removes the missed-call notes (the person has opened the app, so they have seen them). */
+export async function clearMissedCalls() {
+  const shown = await notifee.getDisplayedNotifications();
+  const ids = shown
+    .map((n) => n.id)
+    .filter((id): id is string => typeof id === 'string' && id.startsWith(MISSED_PREFIX));
+  if (ids.length) await notifee.cancelDisplayedNotifications(ids);
+}
+
+/**
+ * The call that is ringing right now, read from its notification. Lets the app open
+ * straight onto the incoming-call screen instead of waiting for the server to say so.
+ */
+export async function getRingingCall(): Promise<{ id: string; from: string } | null> {
+  const shown = await notifee.getDisplayedNotifications();
+  for (const n of shown) {
+    const nid = typeof n.id === 'string' ? n.id : '';
+    if (!nid.startsWith(CALL_PREFIX)) continue;
+    const from = n.notification?.body;
+    if (typeof from === 'string' && from) return { id: nid.slice(CALL_PREFIX.length), from };
+  }
+  return null;
 }
 
 /** Stops the ringing notification for one call, or for any call when no id is given. */
@@ -102,6 +151,8 @@ export async function handleBackgroundMessage(msg: { data?: Record<string, unkno
     await showIncomingCall(d.callId, d.caller || 'Someone', Number(d.ringMs));
   } else if (d.type === 'cancel' && d.callId) {
     await dismissIncomingCall(d.callId);
+  } else if (d.type === 'missed' && d.caller) {
+    await showMissedCall(d.caller, Number(d.at));
   }
 }
 

@@ -6,7 +6,14 @@ import { io } from 'socket.io-client';
 
 import type { Platform, ToneKind } from './line';
 import { LiveKitAudioRoom } from './livekitRoom';
-import { askNotificationPermission, dismissIncomingCall, ensureChannels, setCallService } from './notifications';
+import {
+  askNotificationPermission,
+  clearMissedCalls,
+  dismissIncomingCall,
+  ensureChannels,
+  getRingingCall,
+  setCallService,
+} from './notifications';
 
 const KEEP_AWAKE_TAG = 'line-call';
 
@@ -108,6 +115,12 @@ export const nativePlatform: Platform = {
 
   callService(on) {
     void setCallService(on).catch(() => {});
+  },
+
+  ringingCall: () => getRingingCall().catch(() => null),
+
+  clearMissedCalls() {
+    void clearMissedCalls().catch(() => {});
   },
 
   async registerPush(server, sessionToken) {

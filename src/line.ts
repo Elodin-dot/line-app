@@ -43,6 +43,10 @@ export interface Platform {
   keepAwake(on: boolean): void;
   /** Keeps the app alive (microphone) while a call is on. Optional: not needed in tests. */
   callService?(on: boolean): void;
+  /** The call whose ringing notification is on screen right now, if any (read from the notification). */
+  ringingCall?(): Promise<{ id: string; from: string } | null>;
+  /** Removes "missed call" notifications once the person has opened the app. */
+  clearMissedCalls?(): void;
   /** Gives the server this phone's push token so it can be rung when the app is closed. */
   registerPush?(server: string, sessionToken: string): Promise<void>;
   unregisterPush?(server: string, sessionToken: string): Promise<void>;
@@ -115,11 +119,16 @@ export class LineController {
   private room: AudioRoom | null = null;
   private sessionToken = '';
   private noticeTimer: ReturnType<typeof setTimeout> | null = null;
+  /** A call put on screen from its notification, before the server has confirmed it. */
+  private provisionalId: string | null = null;
+  private reconcileTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Calls this phone has already finished, so a late message cannot bring one back. */
+  private endedIds = new Set<string>();
 
   constructor(
     private platform: Platform,
     server: string,
-    private options: { configTimeoutMs?: number; noticeMs?: number } = {}
+    private options: { configTimeoutMs?: number; noticeMs?: number; reconcileMs?: number } = {}
   ) {
     this.state = {
       server: normalizeServer(server),
@@ -163,6 +172,11 @@ export class LineController {
   }
 
   /* ---------- setup and sign in ---------- */
+  /** Sets the server address without contacting it (used to start a saved session at once). */
+  setServer(server: string) {
+    this.set({ server: normalizeServer(server) });
+  }
+
   async loadConfig(server?: string): Promise<boolean> {
     if (server !== undefined) this.set({ server: normalizeServer(server) });
     const base = this.state.server;
@@ -250,6 +264,53 @@ export class LineController {
       notice: '',
     });
     this.connectSocket();
+    this.platform.clearMissedCalls?.();
+    void this.checkRingingCall();
+  }
+
+  /**
+   * If the app was opened by a ringing notification, show the incoming-call screen straight
+   * away instead of waiting for the server. The server confirms it a moment later; if it
+   * does not (the caller already hung up), the screen goes away again.
+   */
+  async checkRingingCall() {
+    const find = this.platform.ringingCall;
+    if (!find || !this.state.me || this.state.phase !== 'idle') return;
+    let ringing: { id: string; from: string } | null = null;
+    try {
+      ringing = await find.call(this.platform);
+    } catch {
+      return;
+    }
+    if (!ringing || this.endedIds.has(ringing.id)) return;
+    if (!this.state.me || this.state.phase !== 'idle') return; // something else happened meanwhile
+    this.provisionalId = ringing.id;
+    this.set({ phase: 'ringing-in', callId: ringing.id, peer: ringing.from, callError: '', notice: '' });
+    this.platform.startTone('incoming');
+    this.platform.keepAwake(true);
+    if (this.socket?.connected) this.armReconcile();
+  }
+
+  private armReconcile() {
+    this.clearReconcile();
+    if (!this.provisionalId) return;
+    const id = this.provisionalId;
+    this.reconcileTimer = setTimeout(() => {
+      this.reconcileTimer = null;
+      if (this.provisionalId !== id || this.state.callId !== id || this.state.phase === 'idle') return;
+      this.leaveCall({ notify: false, message: `Missed call from ${this.state.peer}.` });
+    }, this.options.reconcileMs ?? 4000);
+  }
+
+  private clearReconcile() {
+    if (this.reconcileTimer) clearTimeout(this.reconcileTimer);
+    this.reconcileTimer = null;
+  }
+
+  private confirmProvisional(id: string) {
+    if (this.provisionalId !== id) return;
+    this.provisionalId = null;
+    this.clearReconcile();
   }
 
   logout(message = '', forget = true) {
@@ -278,6 +339,10 @@ export class LineController {
   reconnectIfNeeded() {
     const s = this.socket;
     if (s && !s.connected) s.connect();
+    if (this.state.me) {
+      this.platform.clearMissedCalls?.();
+      void this.checkRingingCall();
+    }
   }
 
   /* ---------- socket ---------- */
@@ -289,6 +354,7 @@ export class LineController {
     socket.on('connect', () => {
       if (!mine()) return;
       this.set({ banner: null });
+      if (this.provisionalId) this.armReconcile();
       void this.loadContacts();
       const reg = this.platform.registerPush?.(this.state.server, this.sessionToken);
       if (reg) {
@@ -342,7 +408,12 @@ export class LineController {
     });
 
     socket.on('call:incoming', (data: { id: string; from: string }) => {
-      if (!mine() || this.state.phase !== 'idle') return;
+      if (!mine() || this.endedIds.has(data.id)) return;
+      if (this.state.phase !== 'idle') {
+        // The call we already showed from its notification: the server has now confirmed it.
+        if (data.id === this.state.callId) this.confirmProvisional(data.id);
+        return;
+      }
       this.set({ phase: 'ringing-in', callId: data.id, peer: data.from, callError: '' });
       this.platform.startTone('incoming');
       this.platform.keepAwake(true);
@@ -350,6 +421,7 @@ export class LineController {
 
     socket.on('call:accepted', (data: { id: string }) => {
       if (!mine() || data.id !== this.state.callId) return;
+      this.confirmProvisional(data.id);
       this.platform.stopTone();
       this.set({ phase: 'connecting', canEnd: true });
       void this.joinRoom();
@@ -522,6 +594,9 @@ export class LineController {
     const { phase, callId } = this.state;
     if (phase === 'idle') return;
     const room = this.room;
+    if (callId) this.endedIds.add(callId);
+    this.provisionalId = null;
+    this.clearReconcile();
 
     // Reset first, so events that arrive while we shut down are ignored.
     this.room = null;

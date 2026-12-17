@@ -38,7 +38,15 @@ class StubRoom implements AudioRoom {
   async disconnect() { this.closed = true; }
 }
 
-function makePhone(opts: { mic?: boolean; pushError?: string } = {}) {
+type PhoneOpts = {
+  mic?: boolean;
+  pushError?: string;
+  /** What the phone's ringing notification says, if one is on screen. */
+  ringing?: () => { id: string; from: string } | null;
+  reconcileMs?: number;
+};
+
+function makePhone(opts: PhoneOpts = {}) {
   const log = { tones: [] as string[], awake: [] as boolean[], rooms: [] as StubRoom[], service: [] as boolean[], push: [] as string[] };
   const platform: Platform = {
     fetch: (i, init) => fetch(i, init),
@@ -55,8 +63,10 @@ function makePhone(opts: { mic?: boolean; pushError?: string } = {}) {
       log.push.push('register:' + c.getState().me);
     },
     unregisterPush: async () => { log.push.push('unregister:' + c.getState().me); },
+    ringingCall: async () => (opts.ringing ? opts.ringing() : null),
+    clearMissedCalls: () => { log.push.push('clear-missed'); },
   };
-  const c: LineController = new LineController(platform, SERVER, { noticeMs: 60000 });
+  const c: LineController = new LineController(platform, SERVER, { noticeMs: 60000, reconcileMs: opts.reconcileMs });
   return { c, log };
 }
 
@@ -70,8 +80,8 @@ async function until(fn: () => boolean, label: string, ms = 4000) {
 
 let server: ChildProcess;
 const phones: ReturnType<typeof makePhone>[] = [];
-function phone(opts?: { mic?: boolean; pushError?: string }) { const p = makePhone(opts); phones.push(p); return p; }
-async function signedIn(name: string, opts?: { mic?: boolean; pushError?: string }) {
+function phone(opts?: PhoneOpts) { const p = makePhone(opts); phones.push(p); return p; }
+async function signedIn(name: string, opts?: PhoneOpts) {
   const p = phone(opts);
   assert.equal(await p.c.loadConfig(), true);
   assert.ok(await p.c.signIn('login', name, PW), name + ' signs in');
@@ -399,4 +409,66 @@ test('the ring test says so when this phone is not registered for push', async (
   await a.c.testPush();
   assert.match(a.c.getState().notice, /not registered/);
   a.c.logout('');
+});
+
+
+test('opened by a ringing notification: the call screen shows at once, and goes away if the call is already over', async () => {
+  const p = phone({ ringing: () => ({ id: 'gone-already', from: 'Moses' }), reconcileMs: 300 });
+  await p.c.loadConfig();
+  assert.ok(await p.c.signIn('login', 'Daniel', PW));
+  // No server round trip needed: the screen is up from the notification alone.
+  await until(() => p.c.getState().phase === 'ringing-in', 'incoming screen from the notification');
+  assert.equal(p.c.getState().peer, 'Moses');
+  assert.ok(p.log.tones.includes('start:incoming'));
+  assert.ok(p.log.push.includes('clear-missed'), 'old missed-call notes are cleared');
+  // The server knows nothing about that call, so once connected the screen clears itself.
+  await until(() => p.c.getState().phase === 'idle', 'stale ring cleared', 6000);
+  assert.match(p.c.getState().notice, /missed call from Moses/i);
+  p.c.logout('');
+});
+
+test('opened by a real ring: the screen is shown at once, the server confirms it, and Accept works', async () => {
+  const m = await signedIn('Moses');
+  const early = await signedIn('Daniel'); // the phone as it was before it was woken
+  await until(() => m.c.getState().online.includes('Daniel'), 'Moses sees Daniel');
+  await m.c.invite('Daniel');
+  await until(() => early.c.getState().phase === 'ringing-in', 'the real call is ringing');
+  const callId = early.c.getState().callId as string;
+
+  // The woken app: a new start of Daniel's session, reading the ring from its notification.
+  const woken = phone({ ringing: () => ({ id: callId, from: 'Moses' }), reconcileMs: 300 });
+  await woken.c.loadConfig();
+  assert.ok(await woken.c.signIn('login', 'Daniel', PW));
+  await until(() => woken.c.getState().phase === 'ringing-in', 'incoming screen at once');
+  assert.equal(woken.c.getState().callId, callId);
+  await woken.c.accept(); // pressed before the connection is even up: it is sent as soon as it is
+  await until(() => m.c.getState().phase === 'connecting', 'Moses sees the answer', 6000);
+  await until(() => woken.c.getState().phase === 'connecting', 'Daniel is connecting');
+  await new Promise((r) => setTimeout(r, 600)); // longer than the confirm window
+  assert.notEqual(woken.c.getState().phase, 'idle', 'a confirmed call is not cleared');
+  m.c.end();
+  await until(() => woken.c.getState().phase === 'idle', 'call over');
+  woken.c.logout('');
+  m.c.logout('');
+});
+
+test('declining from the notification screen is not undone when the server repeats the call', async () => {
+  const m = await signedIn('Moses');
+  const early = await signedIn('Daniel');
+  await until(() => m.c.getState().online.includes('Daniel'), 'Moses sees Daniel');
+  await m.c.invite('Daniel');
+  await until(() => early.c.getState().phase === 'ringing-in', 'ringing');
+  const callId = early.c.getState().callId as string;
+
+  const woken = phone({ ringing: () => ({ id: callId, from: 'Moses' }), reconcileMs: 300 });
+  await woken.c.loadConfig();
+  assert.ok(await woken.c.signIn('login', 'Daniel', PW));
+  await until(() => woken.c.getState().phase === 'ringing-in', 'incoming screen at once');
+  woken.c.decline();
+  assert.equal(woken.c.getState().phase, 'idle');
+  await until(() => /declined/i.test(m.c.getState().notice), 'Moses is told', 6000);
+  await new Promise((r) => setTimeout(r, 500));
+  assert.equal(woken.c.getState().phase, 'idle', 'the repeated call must not ring again');
+  woken.c.logout('');
+  m.c.logout('');
 });
