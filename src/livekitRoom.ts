@@ -1,5 +1,5 @@
 import { AndroidAudioTypePresets, AudioSession } from '@livekit/react-native';
-import { Room, RoomEvent } from 'livekit-client';
+import { ConnectionQuality, Room, RoomEvent } from 'livekit-client';
 
 import type { AudioRoom, RoomHandlers } from './line';
 
@@ -27,6 +27,20 @@ export class LiveKitAudioRoom implements AudioRoom {
     room.on(RoomEvent.ParticipantConnected, () => handlers.onPeerJoined());
     room.on(RoomEvent.ParticipantDisconnected, () => handlers.onPeerLeft());
     room.on(RoomEvent.Disconnected, () => handlers.onDisconnected());
+    room.on(RoomEvent.ConnectionQualityChanged, (quality, participant) => {
+      if (!participant.isLocal || !handlers.onQuality) return;
+      handlers.onQuality(
+        quality === ConnectionQuality.Excellent
+          ? 'excellent'
+          : quality === ConnectionQuality.Good
+            ? 'good'
+            : quality === ConnectionQuality.Poor
+              ? 'poor'
+              : quality === ConnectionQuality.Lost
+                ? 'lost'
+                : 'unknown'
+      );
+    });
 
     await room.connect(url, token);
   }

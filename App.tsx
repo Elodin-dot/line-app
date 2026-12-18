@@ -19,7 +19,7 @@ import {
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 
-import { type HistoryEntry, LineController, type LineState, type SearchResult } from './src/line';
+import { type HistoryEntry, LineController, type LineState, type SearchResult, type Signal } from './src/line';
 import { nativePlatform } from './src/platform';
 
 const DEFAULT_SERVER: string =
@@ -222,6 +222,28 @@ function AuthScreen({ controller, s }: { controller: LineController; s: LineStat
   );
 }
 
+/* ---------- Signal strength ---------- */
+function SignalBar({ signal }: { signal: Signal }) {
+  const color = signal.level >= 3 ? colors.green : signal.level === 2 ? '#f0b429' : colors.red;
+  const ms = signal.rttMs !== null && signal.level > 0 ? ` · ${signal.rttMs} ms` : '';
+  return (
+    <View style={styles.signalRow} accessibilityLabel={`Signal strength: ${signal.label}`}>
+      <View style={styles.signalBars}>
+        {[1, 2, 3, 4].map((i) => (
+          <View
+            key={i}
+            style={[styles.signalBar, { height: 5 + i * 4, backgroundColor: i <= signal.level ? color : colors.line }]}
+          />
+        ))}
+      </View>
+      <Text style={styles.signalText}>
+        {signal.label}
+        {ms}
+      </Text>
+    </View>
+  );
+}
+
 /* ---------- Home: contacts, add, history ---------- */
 function whenText(at: number) {
   const d = new Date(at);
@@ -305,7 +327,11 @@ function AddContactView({ controller, s, onBack }: { controller: LineController;
         <View key={r.username} style={styles.row}>
           <Avatar name={r.username} />
           <Text style={[styles.rowText, { flex: 1 }]}>{r.username}</Text>
-          {r.added ? (
+          {r.blocked ? (
+            <Pressable onPress={() => void controller.unblockUser(r.username)}>
+              <Text style={[styles.tag, { color: '#ff8a8e' }]}>Blocked · Unblock</Text>
+            </Pressable>
+          ) : r.added ? (
             <Text style={[styles.tag, { color: colors.green }]}>Added</Text>
           ) : (
             <Pressable onPress={() => add(r.username)}>
@@ -327,10 +353,20 @@ function HistoryView({ controller, s, onBack }: { controller: LineController; s:
       <BackBar title="Recent calls" onBack={onBack} />
       {s.notice ? <Text style={styles.notice}>{s.notice}</Text> : null}
       {s.history.length === 0 ? <Text style={styles.sub}>No calls yet.</Text> : null}
+      {s.history.length > 0 ? <Text style={styles.hint}>Tap to call back. Hold a name to block it.</Text> : null}
       {s.history.map((h) => {
         const label = historyLabel(h);
         return (
-          <Pressable key={h.id} style={styles.row} onPress={() => controller.invite(h.peer)}>
+          <Pressable
+            key={h.id}
+            style={styles.row}
+            onPress={() => controller.invite(h.peer)}
+            onLongPress={() =>
+              Alert.alert(`Block ${h.peer}?`, 'They will not be able to ring you, and you will not see each other online.', [
+                { text: 'Cancel', style: 'cancel' },
+                { text: 'Block', style: 'destructive', onPress: () => void controller.blockUser(h.peer) },
+              ])
+            }>
             <Avatar name={h.peer} />
             <View style={{ flex: 1 }}>
               <Text style={styles.rowText}>{h.peer}</Text>
@@ -344,8 +380,27 @@ function HistoryView({ controller, s, onBack }: { controller: LineController; s:
   );
 }
 
+function BlockedView({ controller, s, onBack }: { controller: LineController; s: LineState; onBack: () => void }) {
+  return (
+    <ScrollView contentContainerStyle={styles.pad}>
+      <BackBar title="Blocked" onBack={onBack} />
+      {s.notice ? <Text style={styles.notice}>{s.notice}</Text> : null}
+      {s.blocked.length === 0 ? <Text style={styles.sub}>You have not blocked anyone.</Text> : null}
+      {s.blocked.map((name) => (
+        <View key={name} style={styles.row}>
+          <Avatar name={name} />
+          <Text style={[styles.rowText, { flex: 1 }]}>{name}</Text>
+          <Pressable onPress={() => void controller.unblockUser(name)}>
+            <Text style={styles.link}>Unblock</Text>
+          </Pressable>
+        </View>
+      ))}
+    </ScrollView>
+  );
+}
+
 function ContactsScreen({ controller, s }: { controller: LineController; s: LineState }) {
-  const [view, setView] = useState<'contacts' | 'add' | 'history'>('contacts');
+  const [view, setView] = useState<'contacts' | 'add' | 'history' | 'blocked'>('contacts');
   const onlineSet = useMemo(() => new Set(s.online), [s.online]);
   const reachableSet = useMemo(() => new Set(s.reachable), [s.reachable]);
   const [tip, setTip] = useState(false);
@@ -359,15 +414,17 @@ function ContactsScreen({ controller, s }: { controller: LineController; s: Line
     AsyncStorage.setItem(TIP_KEY, '1').catch(() => {});
   };
 
-  const confirmRemove = (name: string) =>
-    Alert.alert(`Remove ${name}?`, 'They will no longer be in your contact list.', [
+  const contactMenu = (name: string) =>
+    Alert.alert(name, 'Remove them from your contacts, or block them so they cannot ring you.', [
       { text: 'Cancel', style: 'cancel' },
-      { text: 'Remove', style: 'destructive', onPress: () => void controller.removeContact(name) },
+      { text: 'Remove', onPress: () => void controller.removeContact(name) },
+      { text: 'Block', style: 'destructive', onPress: () => void controller.blockUser(name) },
     ]);
 
   let body;
   if (view === 'add') body = <AddContactView controller={controller} s={s} onBack={() => setView('contacts')} />;
   else if (view === 'history') body = <HistoryView controller={controller} s={s} onBack={() => setView('contacts')} />;
+  else if (view === 'blocked') body = <BlockedView controller={controller} s={s} onBack={() => setView('contacts')} />;
   else
     body = (
       <ScrollView contentContainerStyle={styles.pad}>
@@ -384,6 +441,8 @@ function ContactsScreen({ controller, s }: { controller: LineController; s: Line
             <Text style={styles.link}>Sign out</Text>
           </Pressable>
         </View>
+
+        <SignalBar signal={s.signal} />
 
         <View style={styles.actions2}>
           <Button label="Add contact" onPress={() => setView('add')} />
@@ -409,7 +468,7 @@ function ContactsScreen({ controller, s }: { controller: LineController; s: Line
               key={name}
               style={[styles.row, !callable && { opacity: 0.55 }]}
               onPress={() => controller.invite(name)}
-              onLongPress={() => confirmRemove(name)}>
+              onLongPress={() => contactMenu(name)}>
               <View>
                 <Avatar name={name} />
                 <View style={[styles.dot, { backgroundColor: online ? colors.green : colors.muted }]} />
@@ -419,7 +478,12 @@ function ContactsScreen({ controller, s }: { controller: LineController; s: Line
             </Pressable>
           );
         })}
-        {s.contacts.length > 0 ? <Text style={styles.hint}>Hold a name to remove it.</Text> : null}
+        {s.contacts.length > 0 ? <Text style={styles.hint}>Hold a name to remove or block it.</Text> : null}
+        {s.blocked.length > 0 ? (
+          <Pressable onPress={() => setView('blocked')}>
+            <Text style={styles.link}>Blocked people ({s.blocked.length})</Text>
+          </Pressable>
+        ) : null}
 
         {tip ? (
           <View style={styles.card}>
@@ -498,6 +562,8 @@ function CallScreen({ controller, s }: { controller: LineController; s: LineStat
       <Avatar name={s.peer ?? '?'} size={120} ringing={s.phase === 'ringing-out'} />
       <Text style={styles.callName}>{s.peer}</Text>
       <Text style={styles.sub}>{status}</Text>
+      <SignalBar signal={s.signal} />
+      {s.banner && s.phase !== 'ringing-out' ? <Text style={styles.notice}>{s.banner}</Text> : null}
       {connected ? <Text style={styles.timer}>{formatTime(seconds)}</Text> : null}
       {s.callError ? <Text style={styles.error}>{s.callError}</Text> : null}
       <View style={styles.actions}>
@@ -635,6 +701,10 @@ const styles = StyleSheet.create({
   },
   actions2: { flexDirection: 'row', gap: 12, marginBottom: 16, flexWrap: 'wrap' },
   hint: { color: colors.muted, fontSize: 13, marginVertical: 8 },
+  signalRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 12 },
+  signalBars: { flexDirection: 'row', alignItems: 'flex-end', gap: 3, height: 21 },
+  signalBar: { width: 5, borderRadius: 2 },
+  signalText: { color: colors.muted, fontSize: 13 },
   headerRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 18 },
   banner: { backgroundColor: '#7a5b00', paddingVertical: 8, paddingHorizontal: 16 },
   bannerText: { color: '#ffe9a8', fontSize: 14, textAlign: 'center' },

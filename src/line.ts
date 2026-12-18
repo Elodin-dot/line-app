@@ -7,6 +7,9 @@
  * `Platform`, so the same code runs in the app and in the Node test.
  */
 
+import { computeSignal, NO_SIGNAL, type CallQuality, type Signal } from './signal';
+export type { CallQuality, Signal } from './signal';
+
 export type Phase = 'idle' | 'ringing-out' | 'ringing-in' | 'connecting' | 'connected';
 export type ToneKind = 'incoming' | 'ringback';
 
@@ -14,6 +17,8 @@ export interface RoomHandlers {
   onPeerJoined(): void;
   onPeerLeft(): void;
   onDisconnected(): void;
+  /** LiveKit's rating of the audio connection, whenever it changes. */
+  onQuality?(quality: CallQuality): void;
 }
 
 export interface AudioRoom {
@@ -66,6 +71,8 @@ export interface HistoryEntry {
 export interface SearchResult {
   username: string;
   added: boolean;
+  /** You blocked this person. */
+  blocked?: boolean;
 }
 
 export interface LineState {
@@ -78,6 +85,10 @@ export interface LineState {
   me: string | null;
   /** The people this person has added. */
   contacts: string[];
+  /** The people this person has blocked. */
+  blocked: string[];
+  /** The live connection bar. */
+  signal: Signal;
   history: HistoryEntry[];
   online: string[];
   /** People who are not connected but can be rung by a push message. */
@@ -103,6 +114,7 @@ const REASONS: Record<string, (who: string) => string> = {
   busy: (who) => `${who} is on another call.`,
   'you-busy': () => 'You are already in a call.',
   invalid: () => 'That person is not in your contacts.',
+  blocked: (who) => `You blocked ${who}. Unblock them to call.`,
 };
 
 export function normalizeServer(input: string): string {
@@ -124,11 +136,25 @@ export class LineController {
   private reconcileTimer: ReturnType<typeof setTimeout> | null = null;
   /** Calls this phone has already finished, so a late message cannot bring one back. */
   private endedIds = new Set<string>();
+  /** Signal bar inputs. */
+  private rttMs: number | null = null;
+  private pingFailed = false;
+  private callQuality: CallQuality | null = null;
+  private pingTimer: ReturnType<typeof setInterval> | null = null;
+  private dropTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
     private platform: Platform,
     server: string,
-    private options: { configTimeoutMs?: number; noticeMs?: number; reconcileMs?: number } = {}
+    private options: {
+      configTimeoutMs?: number;
+      noticeMs?: number;
+      reconcileMs?: number;
+      /** How often the connection is timed. */
+      pingMs?: number;
+      /** How long a call is kept when the server link drops. */
+      dropGraceMs?: number;
+    } = {}
   ) {
     this.state = {
       server: normalizeServer(server),
@@ -139,6 +165,8 @@ export class LineController {
       me: null,
       contacts: [],
       history: [],
+      blocked: [],
+      signal: NO_SIGNAL,
       online: [],
       reachable: [],
       pushStatus: '',
@@ -260,6 +288,8 @@ export class LineController {
       reachable: [],
       contacts: [],
       history: [],
+      blocked: [],
+      signal: NO_SIGNAL,
       banner: 'Connecting…',
       notice: '',
     });
@@ -317,6 +347,11 @@ export class LineController {
     if (this.state.phase !== 'idle') this.leaveCall({ notify: true });
     const s = this.socket;
     this.socket = null;
+    this.stopPing();
+    this.clearDropTimer();
+    this.rttMs = null;
+    this.pingFailed = false;
+    this.callQuality = null;
     if (s) s.disconnect();
     const { server, me } = this.state;
     const token = this.sessionToken;
@@ -329,6 +364,8 @@ export class LineController {
       reachable: [],
       contacts: [],
       history: [],
+      blocked: [],
+      signal: NO_SIGNAL,
       banner: null,
       loginError: message,
       notice: '',
@@ -345,6 +382,66 @@ export class LineController {
     }
   }
 
+  /* ---------- signal bar ---------- */
+  private updateSignal() {
+    const connected = !!this.socket && this.socket.connected;
+    const next = computeSignal({
+      connected,
+      rttMs: this.rttMs,
+      pingFailed: this.pingFailed,
+      quality: this.state.phase === 'connecting' || this.state.phase === 'connected' ? this.callQuality : null,
+    });
+    const cur = this.state.signal;
+    if (cur.level !== next.level || cur.rttMs !== next.rttMs || cur.source !== next.source) {
+      this.set({ signal: next });
+    }
+  }
+
+  private pingNow() {
+    const s = this.socket;
+    if (!s || !s.connected) return;
+    const t0 = Date.now();
+    let done = false;
+    const timer = setTimeout(() => {
+      if (done || this.socket !== s) return;
+      done = true;
+      this.pingFailed = true;
+      this.updateSignal();
+    }, 3000);
+    s.emit('net:ping', () => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (this.socket !== s) return;
+      this.rttMs = Date.now() - t0;
+      this.pingFailed = false;
+      this.updateSignal();
+    });
+  }
+
+  private startPing() {
+    this.stopPing();
+    this.pingNow();
+    const t = setInterval(() => this.pingNow(), this.options.pingMs ?? 4000);
+    // Never keep a test process alive just for this (not available in the app, harmless there).
+    (t as unknown as { unref?: () => void }).unref?.();
+    this.pingTimer = t;
+  }
+
+  private stopPing() {
+    if (this.pingTimer) clearInterval(this.pingTimer);
+    this.pingTimer = null;
+  }
+
+  private clearDropTimer() {
+    if (this.dropTimer) clearTimeout(this.dropTimer);
+    this.dropTimer = null;
+  }
+
+  private inCall() {
+    return this.state.phase === 'connecting' || this.state.phase === 'connected';
+  }
+
   /* ---------- socket ---------- */
   private connectSocket() {
     const socket = this.platform.createSocket(this.state.server, { token: this.sessionToken });
@@ -355,6 +452,13 @@ export class LineController {
       if (!mine()) return;
       this.set({ banner: null });
       if (this.provisionalId) this.armReconcile();
+      this.rttMs = null;
+      this.pingFailed = false;
+      this.startPing();
+      // Back after a drop in the middle of a call: the call carried on without us, so ask
+      // the server whether it is still on.
+      this.clearDropTimer();
+      if (this.inCall() && this.state.callId) socket.emit('call:sync', { id: this.state.callId });
       void this.loadContacts();
       const reg = this.platform.registerPush?.(this.state.server, this.sessionToken);
       if (reg) {
@@ -372,8 +476,20 @@ export class LineController {
 
     socket.on('disconnect', () => {
       if (!mine()) return;
+      this.stopPing();
       this.set({ banner: 'Connection lost. Reconnecting…', online: [], reachable: [] });
-      if (this.state.phase !== 'idle') {
+      this.updateSignal();
+      if (this.inCall()) {
+        // The audio goes through LiveKit, not this connection, so keep the call and give the
+        // connection time to come back. Only a long outage ends it.
+        this.clearDropTimer();
+        this.dropTimer = setTimeout(() => {
+          this.dropTimer = null;
+          if (this.inCall() && !(this.socket && this.socket.connected)) {
+            this.leaveCall({ notify: false, message: 'Connection lost.' });
+          }
+        }, this.options.dropGraceMs ?? 30000);
+      } else if (this.state.phase !== 'idle') {
         this.leaveCall({ notify: false, message: 'Connection lost.' });
       }
     });
@@ -540,6 +656,11 @@ export class LineController {
       const room = this.platform.createRoom();
       this.room = room;
       await room.connect(url, token, {
+        onQuality: (q) => {
+          if (this.room !== room) return;
+          this.callQuality = q;
+          this.updateSignal();
+        },
         onPeerJoined: () => {
           if (this.room === room) this.peerConnected();
         },
@@ -597,6 +718,8 @@ export class LineController {
     if (callId) this.endedIds.add(callId);
     this.provisionalId = null;
     this.clearReconcile();
+    this.clearDropTimer();
+    this.callQuality = null;
 
     // Reset first, so events that arrive while we shut down are ignored.
     this.room = null;
@@ -610,6 +733,7 @@ export class LineController {
       connectedAt: null,
       callError: '',
     });
+    this.updateSignal();
     this.platform.stopTone();
     this.platform.keepAwake(false);
     this.platform.callService?.(false);
@@ -661,7 +785,9 @@ export class LineController {
     if (!me) return;
     try {
       const res = await this.api('GET', '/api/me');
-      if (res.ok && this.state.me === me) this.set({ contacts: res.data.contacts || [] });
+      if (res.ok && this.state.me === me) {
+        this.set({ contacts: res.data.contacts || [], blocked: res.data.blocked || [] });
+      }
     } catch {
       // keep what we have; the next reconnect tries again
     }
@@ -697,6 +823,35 @@ export class LineController {
       if (res.ok) this.set({ contacts: res.data.contacts || [] });
     } catch {
       this.showNotice('Could not reach the server.');
+    }
+  }
+
+  /** Blocks someone: they leave your contacts and can no longer ring you. */
+  async blockUser(username: string): Promise<boolean> {
+    try {
+      const res = await this.api('POST', '/api/blocks', { username });
+      if (res.ok) {
+        this.set({ blocked: res.data.blocked || [], contacts: res.data.contacts || [] });
+        this.showNotice(`${username} is blocked.`);
+      } else this.showNotice(res.data.error || 'Could not block that person.');
+      return res.ok;
+    } catch {
+      this.showNotice('Could not reach the server.');
+      return false;
+    }
+  }
+
+  async unblockUser(username: string): Promise<boolean> {
+    try {
+      const res = await this.api('DELETE', `/api/blocks/${encodeURIComponent(username)}`);
+      if (res.ok) {
+        this.set({ blocked: res.data.blocked || [], contacts: res.data.contacts || [] });
+        this.showNotice(`${username} is unblocked. Add them again to call them.`);
+      }
+      return res.ok;
+    } catch {
+      this.showNotice('Could not reach the server.');
+      return false;
     }
   }
 

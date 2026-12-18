@@ -89,3 +89,9 @@ app opens straight onto a ringing call.
 
 - **Instant call screen.** When a ring wakes the phone, the incoming-call screen is shown straight away from the notification, without waiting for the server. A saved sign-in also starts before the server answers, so a sleeping server no longer delays it. If the server says the call is already over, the screen clears itself ("Missed call from ...").
 - **Missed-call notifications.** A "Missed call" note appears when you miss a call, one per person, and is cleared when you open the app.
+
+## V3.2
+
+- **Signal bar** on the contacts screen and the call screen: 0 to 4 bars, a label (No connection, Weak, Fair, Good, Excellent) and the server round-trip time. In a call it follows LiveKit's rating of the audio. See `src/signal.ts` for the thresholds.
+- **Block people**: hold a contact or a name in Recent. A "Blocked people" link appears at the bottom of Contacts to unblock.
+- **Calls survive short drops** of the server link: the call and audio carry on and the call screen shows "Reconnecting…". The call ends only if the link stays down for 30 seconds.

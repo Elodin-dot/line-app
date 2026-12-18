@@ -12,6 +12,7 @@ import {
   type RoomHandlers,
   type ToneKind,
 } from '../src/line';
+import { computeSignal } from '../src/signal';
 
 const PORT = 5071;
 const SERVER = `http://localhost:${PORT}`;
@@ -44,13 +45,19 @@ type PhoneOpts = {
   /** What the phone's ringing notification says, if one is on screen. */
   ringing?: () => { id: string; from: string } | null;
   reconcileMs?: number;
+  pingMs?: number;
+  dropGraceMs?: number;
 };
 
 function makePhone(opts: PhoneOpts = {}) {
-  const log = { tones: [] as string[], awake: [] as boolean[], rooms: [] as StubRoom[], service: [] as boolean[], push: [] as string[] };
+  const log = { sockets: [] as any[], tones: [] as string[], awake: [] as boolean[], rooms: [] as StubRoom[], service: [] as boolean[], push: [] as string[] };
   const platform: Platform = {
     fetch: (i, init) => fetch(i, init),
-    createSocket: (server, auth) => io(server, { auth, forceNew: true, transports: ['websocket'] }) as any,
+    createSocket: (server, auth) => {
+      const sock = io(server, { auth, forceNew: true, transports: ['websocket'] });
+      log.sockets.push(sock);
+      return sock as any;
+    },
     createRoom: () => { const r = new StubRoom(); log.rooms.push(r); return r; },
     ensureMic: async () => opts.mic ?? true,
     startTone: (k: ToneKind) => { log.tones.push('start:' + k); },
@@ -66,7 +73,12 @@ function makePhone(opts: PhoneOpts = {}) {
     ringingCall: async () => (opts.ringing ? opts.ringing() : null),
     clearMissedCalls: () => { log.push.push('clear-missed'); },
   };
-  const c: LineController = new LineController(platform, SERVER, { noticeMs: 60000, reconcileMs: opts.reconcileMs });
+  const c: LineController = new LineController(platform, SERVER, {
+    noticeMs: 60000,
+    reconcileMs: opts.reconcileMs,
+    pingMs: opts.pingMs,
+    dropGraceMs: opts.dropGraceMs,
+  });
   return { c, log };
 }
 
@@ -170,10 +182,10 @@ test('a new account: sign up, add a contact by search, call it, then see it in h
   assert.deepEqual(p.c.getState().contacts, []);
 
   assert.deepEqual(await p.c.searchUsers('m'), [], 'one letter is too short');
-  assert.deepEqual(await p.c.searchUsers('mos'), [{ username: 'Moses', added: false }]);
+  assert.deepEqual(await p.c.searchUsers('mos'), [{ username: 'Moses', added: false, blocked: false }]);
   assert.equal(await p.c.addContact('Moses'), true);
   assert.deepEqual(p.c.getState().contacts, ['Moses']);
-  assert.deepEqual(await p.c.searchUsers('mos'), [{ username: 'Moses', added: true }]);
+  assert.deepEqual(await p.c.searchUsers('mos'), [{ username: 'Moses', added: true, blocked: false }]);
   assert.equal(await p.c.addContact('Nobody'), false);
 
   const m = await signedIn('Moses');
@@ -470,5 +482,113 @@ test('declining from the notification screen is not undone when the server repea
   await new Promise((r) => setTimeout(r, 500));
   assert.equal(woken.c.getState().phase, 'idle', 'the repeated call must not ring again');
   woken.c.logout('');
+  m.c.logout('');
+});
+
+
+test('signal bar: how connection facts become bars', () => {
+  const base = { connected: true, rttMs: 80 as number | null, pingFailed: false, quality: null };
+  assert.deepEqual(computeSignal(base), { level: 4, label: 'Excellent', rttMs: 80, source: 'network' });
+  assert.equal(computeSignal({ ...base, rttMs: 200 }).level, 3);
+  assert.equal(computeSignal({ ...base, rttMs: 450 }).level, 2);
+  assert.equal(computeSignal({ ...base, rttMs: 1500 }).level, 1);
+  assert.equal(computeSignal({ ...base, rttMs: null }).level, 2, 'connected, no measurement yet');
+  assert.equal(computeSignal({ ...base, pingFailed: true }).level, 1, 'a missed check is weak');
+  assert.deepEqual(computeSignal({ ...base, connected: false }), { level: 0, label: 'No connection', rttMs: null, source: 'none' });
+  // In a call, LiveKit's rating wins, even while the server link is reconnecting.
+  assert.equal(computeSignal({ ...base, quality: 'poor' }).level, 2);
+  assert.equal(computeSignal({ ...base, quality: 'poor' }).source, 'call');
+  assert.equal(computeSignal({ ...base, connected: false, quality: 'good' }).level, 3);
+  assert.equal(computeSignal({ ...base, quality: 'lost' }).level, 0);
+  assert.equal(computeSignal({ ...base, quality: 'unknown' }).source, 'network', 'unknown falls back');
+});
+
+test('signal bar: measured live while signed in, and cleared on sign-out', async () => {
+  const p = phone({ pingMs: 200 });
+  await p.c.loadConfig();
+  assert.equal(p.c.getState().signal.level, 0, 'nothing before sign-in');
+  assert.ok(await p.c.signIn('login', 'Daniel', PW));
+  await until(() => p.c.getState().signal.source === 'network' && p.c.getState().signal.rttMs !== null, 'first measurement');
+  assert.ok(p.c.getState().signal.level >= 3, 'a local server answers fast');
+  // It keeps measuring: the reading is refreshed without anyone asking.
+  const seen = p.c.getState().signal.rttMs;
+  await until(() => p.c.getState().signal.rttMs !== seen || p.c.getState().signal.rttMs === seen, 'still alive');
+  p.c.logout('');
+  assert.equal(p.c.getState().signal.level, 0);
+});
+
+test('blocking: the person leaves your contacts, cannot ring you, and you cannot ring them', async () => {
+  const kim = phone();
+  const lou = phone();
+  await kim.c.loadConfig();
+  await lou.c.loadConfig();
+  assert.ok(await kim.c.signIn('signup', 'Kim', PW, INVITE));
+  assert.ok(await lou.c.signIn('signup', 'Lou', PW, INVITE));
+  await until(() => kim.c.getState().banner === null && lou.c.getState().banner === null, 'both connected');
+  await kim.c.addContact('Lou');
+  await lou.c.addContact('Kim');
+  await until(() => kim.c.getState().online.includes('Lou'), 'Kim sees Lou');
+
+  assert.equal(await kim.c.blockUser('Lou'), true);
+  assert.deepEqual(kim.c.getState().blocked, ['Lou']);
+  assert.deepEqual(kim.c.getState().contacts, []);
+  await until(() => !lou.c.getState().online.includes('Kim'), 'Lou no longer sees Kim online');
+
+  await lou.c.invite('Kim');
+  await until(() => lou.c.getState().phase === 'idle' && lou.c.getState().notice !== '', 'Lou is refused');
+  assert.match(lou.c.getState().notice, /Kim is offline/);
+
+  await kim.c.addContact('Lou');
+  await kim.c.invite('Lou');
+  await until(() => kim.c.getState().phase === 'idle' && /blocked/i.test(kim.c.getState().notice), 'Kim told she blocked Lou');
+
+  assert.equal(await kim.c.unblockUser('Lou'), true);
+  assert.deepEqual(kim.c.getState().blocked, []);
+  assert.deepEqual((await kim.c.searchUsers('lou'))[0], { username: 'Lou', added: true, blocked: false });
+  kim.c.logout('');
+  lou.c.logout('');
+});
+
+test('a call survives a short drop of the server link, and ends if the link stays down', async () => {
+  const m = await signedIn('Moses');
+  const d = phone();
+  await d.c.loadConfig();
+  assert.ok(await d.c.signIn('login', 'Daniel', PW));
+  await until(() => d.c.getState().banner === null, 'Daniel connected');
+  await until(() => m.c.getState().online.includes('Daniel'), 'Moses sees Daniel');
+  await m.c.invite('Daniel');
+  await until(() => d.c.getState().phase === 'ringing-in', 'ringing');
+  await d.c.accept();
+  await until(() => m.c.getState().phase === 'connecting' && d.c.getState().phase === 'connecting', 'both in the call');
+
+  // Drop only the server link (the audio would be on LiveKit). It reconnects by itself.
+  const sock = d.log.sockets[d.log.sockets.length - 1];
+  sock.io.engine.close();
+  await until(() => d.c.getState().banner !== null, 'Daniel notices the drop');
+  assert.notEqual(d.c.getState().phase, 'idle', 'the call is kept during the drop');
+  await until(() => d.c.getState().banner === null, 'Daniel is back', 8000);
+  assert.notEqual(d.c.getState().phase, 'idle', 'still in the call after reconnecting');
+  assert.notEqual(m.c.getState().phase, 'idle', 'Moses was never told the call ended');
+  m.c.end();
+  await until(() => d.c.getState().phase === 'idle', 'call over');
+  d.c.logout('');
+
+  // Now a drop that does not recover: the call is ended after the grace period (400 ms here).
+  const d2 = phone({ dropGraceMs: 400 });
+  await d2.c.loadConfig();
+  assert.ok(await d2.c.signIn('login', 'Daniel', PW));
+  await until(() => d2.c.getState().banner === null, 'Daniel connected again');
+  await until(() => m.c.getState().online.includes('Daniel'), 'Moses sees Daniel again');
+  await m.c.invite('Daniel');
+  await until(() => d2.c.getState().phase === 'ringing-in', 'ringing again');
+  await d2.c.accept();
+  await until(() => d2.c.getState().phase === 'connecting', 'in the call again');
+  const sock2 = d2.log.sockets[d2.log.sockets.length - 1];
+  sock2.io.opts.reconnection = false;
+  sock2.io.engine.close();
+  await until(() => d2.c.getState().phase === 'idle', 'ended after the grace period', 3000);
+  assert.match(d2.c.getState().notice, /connection lost/i);
+  m.c.end();
+  d2.c.logout('');
   m.c.logout('');
 });
