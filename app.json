@@ -2,15 +2,15 @@
   "expo": {
     "name": "Line",
     "slug": "line-app",
-    "version": "2.0.0",
+    "version": "4.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "backgroundColor": "#0e1116",
+    "backgroundColor": "#0B1F1B",
     "android": {
       "package": "ng.name.projectline.line",
       "versionCode": 1,
       "adaptiveIcon": {
-        "backgroundColor": "#0e1116",
+        "backgroundColor": "#0B2A24",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
@@ -28,9 +28,7 @@
         "android.permission.USE_FULL_SCREEN_INTENT",
         "android.permission.FOREGROUND_SERVICE",
         "android.permission.FOREGROUND_SERVICE_MICROPHONE",
-        "android.permission.RECEIVE_BOOT_COMPLETED",
-        "android.permission.CAMERA",
-        "android.permission.SYSTEM_ALERT_WINDOW"
+        "android.permission.RECEIVE_BOOT_COMPLETED"
       ],
       "blockedPermissions": [
         "android.permission.CAMERA",
@@ -66,10 +64,7 @@
       ]
     ],
     "extra": {
-      "defaultServer": "https://call.projectline.name.ng",
-      "eas": {
-        "projectId": "911baa03-09de-4394-8ca7-8e939e078a64"
-      }
+      "defaultServer": "https://call.projectline.name.ng"
     }
   }
 }

@@ -8,6 +8,8 @@
  */
 
 import { computeSignal, NO_SIGNAL, type CallQuality, type Signal } from './signal';
+import { cleanSettings, DEFAULT_SETTINGS, type Settings } from './settings';
+export type { Settings } from './settings';
 export type { CallQuality, Signal } from './signal';
 
 export type Phase = 'idle' | 'ringing-out' | 'ringing-in' | 'connecting' | 'connected';
@@ -43,7 +45,7 @@ export interface Platform {
   createSocket(server: string, auth: { token: string }): SocketLike;
   createRoom(): AudioRoom;
   ensureMic(): Promise<boolean>;
-  startTone(kind: ToneKind): void;
+  startTone(kind: ToneKind, options?: { sound: boolean; vibrate: boolean }): void;
   stopTone(): void;
   keepAwake(on: boolean): void;
   /** Keeps the app alive (microphone) while a call is on. Optional: not needed in tests. */
@@ -52,6 +54,9 @@ export interface Platform {
   ringingCall?(): Promise<{ id: string; from: string } | null>;
   /** Removes "missed call" notifications once the person has opened the app. */
   clearMissedCalls?(): void;
+  /** Saved settings, if any (the controller cleans them). */
+  loadSettings?(): Promise<unknown>;
+  saveSettings?(settings: Settings): void;
   /** Gives the server this phone's push token so it can be rung when the app is closed. */
   registerPush?(server: string, sessionToken: string): Promise<void>;
   unregisterPush?(server: string, sessionToken: string): Promise<void>;
@@ -77,6 +82,8 @@ export interface SearchResult {
 
 export interface LineState {
   server: string;
+  /** The person's settings (saved on the phone). */
+  settings: Settings;
   configLoaded: boolean;
   configError: string;
   inviteRequired: boolean;
@@ -158,6 +165,7 @@ export class LineController {
   ) {
     this.state = {
       server: normalizeServer(server),
+      settings: { ...DEFAULT_SETTINGS },
       configLoaded: false,
       configError: '',
       inviteRequired: false,
@@ -316,8 +324,8 @@ export class LineController {
     if (!this.state.me || this.state.phase !== 'idle') return; // something else happened meanwhile
     this.provisionalId = ringing.id;
     this.set({ phase: 'ringing-in', callId: ringing.id, peer: ringing.from, callError: '', notice: '' });
-    this.platform.startTone('incoming');
-    this.platform.keepAwake(true);
+    this.platform.startTone('incoming', this.toneOptions());
+    this.keepScreenOn();
     if (this.socket?.connected) this.armReconcile();
   }
 
@@ -531,8 +539,8 @@ export class LineController {
         return;
       }
       this.set({ phase: 'ringing-in', callId: data.id, peer: data.from, callError: '' });
-      this.platform.startTone('incoming');
-      this.platform.keepAwake(true);
+      this.platform.startTone('incoming', this.toneOptions());
+      this.keepScreenOn();
     });
 
     socket.on('call:accepted', (data: { id: string }) => {
@@ -596,8 +604,8 @@ export class LineController {
       callError: '',
       notice: '',
     });
-    this.platform.startTone('ringback');
-    this.platform.keepAwake(true);
+    this.platform.startTone('ringback', this.toneOptions());
+    this.keepScreenOn();
     this.platform.callService?.(true);
     this.socket.emit('call:invite', { to: peer });
   }
@@ -862,6 +870,50 @@ export class LineController {
       if (res.ok) this.set({ history: res.data.calls || [] });
     } catch {
       // keep the old list
+    }
+  }
+
+  /* ---------- settings ---------- */
+  private toneOptions() {
+    const { ringSound, vibrate } = this.state.settings;
+    return { sound: ringSound, vibrate };
+  }
+
+  private keepScreenOn() {
+    if (this.state.settings.keepScreenOn) this.platform.keepAwake(true);
+  }
+
+  /** Loads the saved settings (call once at start). */
+  async loadSettings() {
+    try {
+      const raw = await this.platform.loadSettings?.();
+      if (raw !== undefined) this.set({ settings: cleanSettings(raw) });
+    } catch {
+      // keep the defaults
+    }
+  }
+
+  setSetting<K extends keyof Settings>(key: K, value: Settings[K]) {
+    const settings = { ...this.state.settings, [key]: value };
+    this.set({ settings });
+    try {
+      this.platform.saveSettings?.(settings);
+    } catch {
+      // not saved: it still applies until the app closes
+    }
+  }
+
+  /** Changes the password of the signed-in account. `message` is ready to show. */
+  async changePassword(current: string, next: string): Promise<{ ok: boolean; message: string }> {
+    if (!this.state.me) return { ok: false, message: 'Sign in first.' };
+    if (!current) return { ok: false, message: 'Enter your current password.' };
+    if (next.length < 8) return { ok: false, message: 'The new password needs at least 8 characters.' };
+    try {
+      const res = await this.api('POST', '/api/password', { current, next });
+      if (res.ok) return { ok: true, message: 'Password changed.' };
+      return { ok: false, message: res.data.error || `The password was not changed (${res.status}).` };
+    } catch {
+      return { ok: false, message: 'Could not reach the server.' };
     }
   }
 

@@ -1,3 +1,4 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createAudioPlayer, setAudioModeAsync, type AudioPlayer } from 'expo-audio';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import { getMessaging, getToken, onTokenRefresh } from '@react-native-firebase/messaging';
@@ -16,6 +17,7 @@ import {
 } from './notifications';
 
 const KEEP_AWAKE_TAG = 'line-call';
+const SETTINGS_KEY = 'line.settings';
 
 const players: Partial<Record<ToneKind, AudioPlayer>> = {};
 let currentTone: ToneKind | null = null;
@@ -88,24 +90,41 @@ export const nativePlatform: Platform = {
 
   ensureMic,
 
-  startTone(kind) {
+  startTone(kind, options) {
     silence();
+    const sound = options?.sound ?? true;
+    const vibrate = options?.vibrate ?? true;
     if (kind === 'incoming') {
       // Off screen, the ringing notification makes the sound, so leave it alone.
       if (AppState.currentState !== 'active') return;
       // On screen, the app rings itself: stop the notification so it does not ring twice.
       void dismissIncomingCall().catch(() => {});
     }
-    currentTone = kind;
-    try {
-      void setAudioModeAsync({ playsInSilentMode: true });
-      const p = playerFor(kind);
-      void p.seekTo(0);
-      p.play();
-    } catch {
-      // A missing ringtone must never break a call.
+    if (sound) {
+      currentTone = kind;
+      try {
+        void setAudioModeAsync({ playsInSilentMode: true });
+        const p = playerFor(kind);
+        void p.seekTo(0);
+        p.play();
+      } catch {
+        // A missing ringtone must never break a call.
+      }
     }
-    if (kind === 'incoming') Vibration.vibrate([0, 350, 150, 350, 1400], true);
+    if (kind === 'incoming' && vibrate) Vibration.vibrate([0, 350, 150, 350, 1400], true);
+  },
+
+  async loadSettings() {
+    try {
+      const raw = await AsyncStorage.getItem(SETTINGS_KEY);
+      return raw ? JSON.parse(raw) : undefined;
+    } catch {
+      return undefined;
+    }
+  },
+
+  saveSettings(settings) {
+    AsyncStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)).catch(() => {});
   },
 
   stopTone() {

@@ -1,4 +1,4 @@
-# Line (Android app), V2 Stage 2
+# Line (Android app), V4
 
 The native version of Line. It talks to the **same server** as the web app
 (`https://call.projectline.name.ng`). Stage 2 needs the matching server update (`Line-Server-V2.zip`).
@@ -95,3 +95,18 @@ app opens straight onto a ringing call.
 - **Signal bar** on the contacts screen and the call screen: 0 to 4 bars, a label (No connection, Weak, Fair, Good, Excellent) and the server round-trip time. In a call it follows LiveKit's rating of the audio. See `src/signal.ts` for the thresholds.
 - **Block people**: hold a contact or a name in Recent. A "Blocked people" link appears at the bottom of Contacts to unblock.
 - **Calls survive short drops** of the server link: the call and audio carry on and the call screen shows "Reconnecting…". The call ends only if the link stays down for 30 seconds.
+
+## V4: new look, icon, settings
+
+- **Look:** night green and brass, with Marcellus for headings and Hanken Grotesk for text. Every colour and
+  font is in `src/theme.ts`; the font files are in `assets/fonts` (SIL Open Font License, texts included).
+- **Screens:** `src/screens/` (sign in, the four tabs, Settings, call screens) and shared pieces in `src/ui.tsx`.
+- **Icon:** a brass "L" whose foot sends out signal arcs, on deep green. The images are in `assets/`.
+- **Settings tab:** account (change password, sign out), calls (ringtone and vibration while the app is
+  open, keep the screen on, show response time), blocked people, ring-when-closed help and the test call,
+  and an About section.
+- **Adding a setting:** add it to `src/settings.ts` (type and default), add a row in
+  `src/screens/SettingsScreen.tsx`, and read it with `controller.getState().settings.<name>`. Saved
+  settings missing a new one simply use its default.
+- **Dependencies:** `expo-font` was added, so `package.json` and `package-lock.json` changed. Do not run
+  `npm install` on the laptop: copy the two files from the zip and let EAS install.

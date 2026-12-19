@@ -1,9 +1,10 @@
 // Local Expo config plugin for Line (runs during `expo prebuild`, in EAS):
 //  1. MainActivity may show over the lock screen and wake the screen (incoming call).
 //  2. Copies the ringtone into res/raw so the call notification channel can use it.
+//  3. Starts the app on the night-green colour instead of a white flash.
 const fs = require('fs');
 const path = require('path');
-const { withAndroidManifest, withDangerousMod } = require('@expo/config-plugins');
+const { AndroidConfig, withAndroidColors, withAndroidManifest, withDangerousMod } = require('@expo/config-plugins');
 
 function withLockScreenActivity(config) {
   return withAndroidManifest(config, (mod) => {
@@ -29,4 +30,14 @@ function withRingtone(config) {
   ]);
 }
 
-module.exports = (config) => withRingtone(withLockScreenActivity(config));
+function withNightSplash(config) {
+  return withAndroidColors(config, (mod) => {
+    mod.modResults = AndroidConfig.Colors.assignColorValue(mod.modResults, {
+      name: 'splashscreen_background',
+      value: '#0B1F1B',
+    });
+    return mod;
+  });
+}
+
+module.exports = (config) => withNightSplash(withRingtone(withLockScreenActivity(config)));

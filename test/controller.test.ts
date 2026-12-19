@@ -47,10 +47,12 @@ type PhoneOpts = {
   reconcileMs?: number;
   pingMs?: number;
   dropGraceMs?: number;
+  /** What the phone has saved from an earlier run. */
+  savedSettings?: unknown;
 };
 
 function makePhone(opts: PhoneOpts = {}) {
-  const log = { sockets: [] as any[], tones: [] as string[], awake: [] as boolean[], rooms: [] as StubRoom[], service: [] as boolean[], push: [] as string[] };
+  const log = { sockets: [] as any[], tones: [] as string[], awake: [] as boolean[], rooms: [] as StubRoom[], service: [] as boolean[], push: [] as string[], toneOpts: [] as any[], saved: [] as any[] };
   const platform: Platform = {
     fetch: (i, init) => fetch(i, init),
     createSocket: (server, auth) => {
@@ -60,7 +62,9 @@ function makePhone(opts: PhoneOpts = {}) {
     },
     createRoom: () => { const r = new StubRoom(); log.rooms.push(r); return r; },
     ensureMic: async () => opts.mic ?? true,
-    startTone: (k: ToneKind) => { log.tones.push('start:' + k); },
+    startTone: (k: ToneKind, o) => { log.tones.push('start:' + k); log.toneOpts.push(o); },
+    loadSettings: async () => opts.savedSettings,
+    saveSettings: (st) => { log.saved.push(st); },
     stopTone: () => { log.tones.push('stop'); },
     keepAwake: (on) => { log.awake.push(on); },
     callService: (on) => { log.service.push(on); },
@@ -591,4 +595,67 @@ test('a call survives a short drop of the server link, and ends if the link stay
   m.c.end();
   d2.c.logout('');
   m.c.logout('');
+});
+
+/* ---------- settings and password ---------- */
+test('settings: unknown or wrong-typed saved values fall back to the defaults', async () => {
+  const { cleanSettings, DEFAULT_SETTINGS } = await import('../src/settings');
+  assert.deepEqual(cleanSettings(undefined), DEFAULT_SETTINGS);
+  assert.deepEqual(cleanSettings('nonsense'), DEFAULT_SETTINGS);
+  assert.deepEqual(cleanSettings({ vibrate: false, ringSound: 'no', madeUp: true }), { ...DEFAULT_SETTINGS, vibrate: false });
+});
+
+test('settings: saved ones are restored, changes are saved, and they decide how a call rings and keeps the screen on', async () => {
+  const p = phone({ savedSettings: { ringSound: false, keepScreenOn: false } });
+  await p.c.loadSettings();
+  assert.equal(p.c.getState().settings.ringSound, false);
+  assert.equal(p.c.getState().settings.vibrate, true); // not saved, so the default
+
+  p.c.setSetting('vibrate', false);
+  assert.equal(p.c.getState().settings.vibrate, false);
+  assert.deepEqual(p.log.saved.at(-1), { ringSound: false, vibrate: false, keepScreenOn: false, showPing: true });
+
+  // A call placed with these settings: the tone is asked for quietly and the screen is left alone.
+  assert.equal(await p.c.loadConfig(), true);
+  assert.ok(await p.c.signIn('login', 'Daniel', PW));
+  await until(() => p.c.getState().banner === null, 'connected');
+  await signedIn('Moses'); // someone has to be online to ring
+  await until(() => p.c.getState().online.includes('Moses'), 'Daniel sees Moses online');
+  p.c.invite('Moses');
+  await until(() => p.c.getState().phase === 'ringing-out', 'ringing out');
+  assert.deepEqual(p.log.toneOpts.at(-1), { sound: false, vibrate: false });
+  assert.deepEqual(p.log.awake, []);
+  p.c.end();
+  await until(() => p.c.getState().phase === 'idle', 'back to idle');
+
+  // Turned back on: the screen is kept awake for the next call.
+  p.c.setSetting('keepScreenOn', true);
+  p.c.invite('Moses');
+  await until(() => p.c.getState().phase === 'ringing-out', 'ringing out again');
+  assert.deepEqual(p.log.awake.filter(Boolean).length, 1);
+  p.c.end();
+  await until(() => p.c.getState().phase === 'idle', 'idle again');
+});
+
+test('change password: checks the input, the current password, and then the new one works', async () => {
+  const p = phone();
+  assert.equal(await p.c.loadConfig(), true);
+  assert.ok(await p.c.signIn('signup', 'Pia', PW, INVITE));
+  await until(() => p.c.getState().banner === null, 'connected');
+
+  assert.equal((await p.c.changePassword('', 'a-new-password')).ok, false);
+  assert.match((await p.c.changePassword(PW, 'short')).message, /8 characters/);
+  const wrong = await p.c.changePassword('not-my-password', 'a-new-password');
+  assert.equal(wrong.ok, false);
+  assert.match(wrong.message, /current password/);
+  assert.equal(p.c.getState().me, 'Pia'); // a wrong password must not sign the person out
+
+  const done = await p.c.changePassword(PW, 'a-new-password');
+  assert.deepEqual(done, { ok: true, message: 'Password changed.' });
+  assert.equal(p.c.getState().me, 'Pia'); // the session in use keeps working
+
+  const later = phone();
+  assert.equal(await later.c.loadConfig(), true);
+  assert.equal(await later.c.signIn('login', 'Pia', PW), null); // the old password is gone
+  assert.ok(await later.c.signIn('login', 'Pia', 'a-new-password'));
 });
