@@ -52,7 +52,7 @@ type PhoneOpts = {
 };
 
 function makePhone(opts: PhoneOpts = {}) {
-  const log = { sockets: [] as any[], tones: [] as string[], awake: [] as boolean[], rooms: [] as StubRoom[], service: [] as boolean[], push: [] as string[], toneOpts: [] as any[], saved: [] as any[] };
+  const log = { sockets: [] as any[], tones: [] as string[], awake: [] as boolean[], rooms: [] as StubRoom[], service: [] as boolean[], push: [] as string[], toneOpts: [] as any[], saved: [] as any[], proximity: [] as boolean[] };
   const platform: Platform = {
     fetch: (i, init) => fetch(i, init),
     createSocket: (server, auth) => {
@@ -63,6 +63,7 @@ function makePhone(opts: PhoneOpts = {}) {
     createRoom: () => { const r = new StubRoom(); log.rooms.push(r); return r; },
     ensureMic: async () => opts.mic ?? true,
     startTone: (k: ToneKind, o) => { log.tones.push('start:' + k); log.toneOpts.push(o); },
+    proximity: (on: boolean) => { log.proximity.push(on); },
     loadSettings: async () => opts.savedSettings,
     saveSettings: (st) => { log.saved.push(st); },
     stopTone: () => { log.tones.push('stop'); },
@@ -613,7 +614,7 @@ test('settings: saved ones are restored, changes are saved, and they decide how 
 
   p.c.setSetting('vibrate', false);
   assert.equal(p.c.getState().settings.vibrate, false);
-  assert.deepEqual(p.log.saved.at(-1), { ringSound: false, vibrate: false, keepScreenOn: false, showPing: true });
+  assert.deepEqual(p.log.saved.at(-1), { ringSound: false, vibrate: false, keepScreenOn: false, screenOffAtEar: true, showPing: true });
 
   // A call placed with these settings: the tone is asked for quietly and the screen is left alone.
   assert.equal(await p.c.loadConfig(), true);
@@ -658,4 +659,39 @@ test('change password: checks the input, the current password, and then the new 
   assert.equal(await later.c.loadConfig(), true);
   assert.equal(await later.c.signIn('login', 'Pia', PW), null); // the old password is gone
   assert.ok(await later.c.signIn('login', 'Pia', 'a-new-password'));
+});
+
+test('screen off at the ear: on while calling or talking, off on speaker, off when the call ends, and it follows the setting', async () => {
+  const a = await signedIn('Daniel');
+  const b = await signedIn('Moses');
+  await until(() => a.c.getState().online.includes('Moses'), 'presence');
+  assert.deepEqual(a.log.proximity, []); // idle: nothing
+
+  await a.c.invite('Moses');
+  assert.deepEqual(a.log.proximity, [true]); // phone goes to the ear while it is ringing
+  await until(() => b.c.getState().phase === 'ringing-in', 'Moses rings');
+  assert.deepEqual(b.log.proximity, []); // a ringing phone is not at the ear yet
+
+  await b.c.accept();
+  await until(() => a.log.rooms.length === 1 && b.log.rooms.length === 1, 'both join rooms');
+  a.log.rooms[0].peers = 1; a.log.rooms[0].handlers.onPeerJoined();
+  b.log.rooms[0].peers = 1; b.log.rooms[0].handlers.onPeerJoined();
+  assert.equal(a.c.getState().phase, 'connected');
+  assert.deepEqual(b.log.proximity, [true]);
+
+  await a.c.toggleSpeaker();
+  assert.deepEqual(a.log.proximity, [true, false]); // speaker: the screen must stay on
+  await a.c.toggleSpeaker();
+  assert.deepEqual(a.log.proximity, [true, false, true]);
+
+  a.c.setSetting('screenOffAtEar', false);
+  assert.deepEqual(a.log.proximity, [true, false, true, false]); // switched off mid-call
+  a.c.setSetting('screenOffAtEar', true);
+  assert.deepEqual(a.log.proximity, [true, false, true, false, true]);
+
+  a.c.end();
+  await until(() => a.c.getState().phase === 'idle', 'idle');
+  assert.equal(a.log.proximity.at(-1), false);
+  await until(() => b.c.getState().phase === 'idle', 'Moses idle');
+  assert.equal(b.log.proximity.at(-1), false);
 });

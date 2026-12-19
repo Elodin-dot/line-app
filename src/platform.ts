@@ -1,4 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { setProximityScreenOff } from './proximity';
 import { createAudioPlayer, setAudioModeAsync, type AudioPlayer } from 'expo-audio';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import { getMessaging, getToken, onTokenRefresh } from '@react-native-firebase/messaging';
@@ -112,6 +113,10 @@ export const nativePlatform: Platform = {
       }
     }
     if (kind === 'incoming' && vibrate) Vibration.vibrate([0, 350, 150, 350, 1400], true);
+  },
+
+  proximity(on) {
+    setProximityScreenOff(on);
   },
 
   async loadSettings() {

@@ -55,6 +55,8 @@ export interface Platform {
   /** Removes "missed call" notifications once the person has opened the app. */
   clearMissedCalls?(): void;
   /** Saved settings, if any (the controller cleans them). */
+  /** Turns the screen off while the phone is at the ear (Android). */
+  proximity?(on: boolean): void;
   loadSettings?(): Promise<unknown>;
   saveSettings?(settings: Settings): void;
   /** Gives the server this phone's push token so it can be rung when the app is closed. */
@@ -204,7 +206,24 @@ export class LineController {
 
   private set(patch: Partial<LineState>) {
     this.state = { ...this.state, ...patch };
+    this.applyProximity();
     this.listeners.forEach((l) => l());
+  }
+
+  private proximityOn = false;
+
+  /** Screen off at the ear: only while a call is being placed or is running, and never on speaker. */
+  private applyProximity() {
+    const { phase, speaker, settings } = this.state;
+    const inCall = phase === 'ringing-out' || phase === 'connecting' || phase === 'connected';
+    const want = settings.screenOffAtEar && inCall && !speaker;
+    if (want === this.proximityOn) return;
+    this.proximityOn = want;
+    try {
+      this.platform.proximity?.(want);
+    } catch {
+      // the screen just stays on
+    }
   }
 
   /* ---------- setup and sign in ---------- */

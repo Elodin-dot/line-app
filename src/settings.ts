@@ -13,6 +13,8 @@ export interface Settings {
   vibrate: boolean;
   /** Keep the screen on during calls. */
   keepScreenOn: boolean;
+  /** Turn the screen off and lock touches while the phone is held to the ear (not on speaker). */
+  screenOffAtEar: boolean;
   /** Show the response time (in ms) next to the signal bars. */
   showPing: boolean;
 }
@@ -21,6 +23,7 @@ export const DEFAULT_SETTINGS: Settings = {
   ringSound: true,
   vibrate: true,
   keepScreenOn: true,
+  screenOffAtEar: true,
   showPing: true,
 };
 

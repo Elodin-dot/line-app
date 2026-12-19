@@ -22,7 +22,13 @@ export class LiveKitAudioRoom implements AudioRoom {
     await AudioSession.startAudioSession();
     this.sessionStarted = true;
 
-    const room = new Room({ adaptiveStream: false, dynacast: false });
+    // Echo cancellation, noise suppression and automatic gain are what stop a caller hearing their own
+    // voice come back. They are on by default; they are spelled out here so they stay on.
+    const room = new Room({
+      adaptiveStream: false,
+      dynacast: false,
+      audioCaptureDefaults: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    });
     this.room = room;
     room.on(RoomEvent.ParticipantConnected, () => handlers.onPeerJoined());
     room.on(RoomEvent.ParticipantDisconnected, () => handlers.onPeerLeft());

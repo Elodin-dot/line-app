@@ -2,6 +2,9 @@
 //  1. MainActivity may show over the lock screen and wake the screen (incoming call).
 //  2. Copies the ringtone into res/raw so the call notification channel can use it.
 //  3. Starts the app on the night-green colour instead of a white flash.
+//  4. Echo: the call library uses the phone's own echo canceller on Android 10 and newer, which is
+//     weak on some budget phones. This switches only that one setting to WebRTC's software echo
+//     canceller (the one older phones already use). Everything else is left alone.
 const fs = require('fs');
 const path = require('path');
 const { AndroidConfig, withAndroidColors, withAndroidManifest, withDangerousMod } = require('@expo/config-plugins');
@@ -30,6 +33,47 @@ function withRingtone(config) {
   ]);
 }
 
+
+// The echo canceller switch lives in a Kotlin file inside the call library, so it is edited here,
+// during prebuild, before Gradle compiles it. If the library changes and the line is not found,
+// the build carries on unchanged (with a warning) rather than failing.
+function withSoftwareEchoCancellation(config) {
+  return withDangerousMod(config, [
+    'android',
+    (mod) => {
+      const file = path.join(
+        mod.modRequest.projectRoot,
+        'node_modules',
+        '@livekit',
+        'react-native',
+        'android',
+        'src',
+        'main',
+        'java',
+        'com',
+        'livekit',
+        'reactnative',
+        'LiveKitReactNative.kt'
+      );
+      if (!fs.existsSync(file)) {
+        console.warn('[withLineAndroid] LiveKitReactNative.kt not found; echo setting unchanged');
+        return mod;
+      }
+      const src = fs.readFileSync(file, 'utf8');
+      const from = '.setUseHardwareAcousticEchoCanceler(useHardwareAudioProcessing)';
+      const to = '.setUseHardwareAcousticEchoCanceler(false)';
+      if (src.includes(to)) return mod; // already done
+      if (!src.includes(from)) {
+        console.warn('[withLineAndroid] echo canceller line not found; echo setting unchanged');
+        return mod;
+      }
+      fs.writeFileSync(file, src.replace(from, to));
+      console.log('[withLineAndroid] echo: software echo canceller enabled');
+      return mod;
+    },
+  ]);
+}
+
 function withNightSplash(config) {
   return withAndroidColors(config, (mod) => {
     mod.modResults = AndroidConfig.Colors.assignColorValue(mod.modResults, {
@@ -40,4 +84,5 @@ function withNightSplash(config) {
   });
 }
 
-module.exports = (config) => withNightSplash(withRingtone(withLockScreenActivity(config)));
+module.exports = (config) =>
+  withSoftwareEchoCancellation(withNightSplash(withRingtone(withLockScreenActivity(config))));

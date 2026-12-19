@@ -1,4 +1,4 @@
-# Line (Android app), V4
+# Line (Android app), V4.1
 
 The native version of Line. It talks to the **same server** as the web app
 (`https://call.projectline.name.ng`). Stage 2 needs the matching server update (`Line-Server-V2.zip`).
@@ -110,3 +110,14 @@ app opens straight onto a ringing call.
   settings missing a new one simply use its default.
 - **Dependencies:** `expo-font` was added, so `package.json` and `package-lock.json` changed. Do not run
   `npm install` on the laptop: copy the two files from the zip and let EAS install.
+
+## V4.1: ear sensor, echo, friend testing
+
+- **Screen off at the ear:** `modules/line-proximity` uses Android's proximity wake lock while a call is
+  being placed or running, and releases it on speaker and when the call ends. Setting: Settings, Calls,
+  Screen off at the ear. It needs a new build (it is native code). A phone without the sensor does nothing.
+- **Echo:** the call library uses the phone's own echo canceller on Android 10 and newer. The plugin now
+  switches that one setting to WebRTC's software canceller. Echo cancellation, noise suppression and
+  automatic gain are also spelled out in `src/livekitRoom.ts`. Two devices in the same room can still
+  feed back into each other: no software can stop that, so test them in different rooms.
+- **Friends:** the server serves an install page at `/install`. See the server README.

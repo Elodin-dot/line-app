@@ -51,6 +51,12 @@ export function SettingsScreen({
           <ToggleRow title="Ringtone in the app" caption="Plays while Line is open" value={st.ringSound} onChange={(v) => set('ringSound', v)} />
           <ToggleRow title="Vibrate in the app" caption="Vibrates while Line is open" value={st.vibrate} onChange={(v) => set('vibrate', v)} />
           <ToggleRow title="Keep the screen on during calls" value={st.keepScreenOn} onChange={(v) => set('keepScreenOn', v)} />
+          <ToggleRow
+            title="Screen off at the ear"
+            caption="Turns the screen off and locks touches when you hold the phone to your ear. Not used on speaker."
+            value={st.screenOffAtEar}
+            onChange={(v) => set('screenOffAtEar', v)}
+          />
           <ToggleRow title="Show response time" caption="Milliseconds next to the signal bars" value={st.showPing} onChange={(v) => set('showPing', v)} last />
         </Section>
 
