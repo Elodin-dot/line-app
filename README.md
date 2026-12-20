@@ -121,3 +121,12 @@ app opens straight onto a ringing call.
   automatic gain are also spelled out in `src/livekitRoom.ts`. Two devices in the same room can still
   feed back into each other: no software can stop that, so test them in different rooms.
 - **Friends:** the server serves an install page at `/install`. See the server README.
+
+## V5: QR code and friend links (version 4.2.0)
+
+- **My code:** Add tab, then My code. It shows a QR code of your personal link (`https://<server>/u/<username>`) and a Share link button. Friends scan it with their phone camera.
+- **Opening a link:** the app registers the `projectline://` address. The server's link page opens Line through it, and Line asks "Add <name>?". `src/invite.ts` is the only place that reads these links, and it accepts only valid usernames.
+- **QR drawing:** `src/qr.ts` (layout, tested) and `src/QrCode.tsx` (drawing). The library is `qrcode-generator`, plain JavaScript with no native code.
+- **Fewer permissions:** the unused storage permissions are now blocked in `app.json`.
+- **Package files changed:** `package.json` and `package-lock.json` include `qrcode-generator`. Copy them as they are and do not run `npm install` on the laptop.
+

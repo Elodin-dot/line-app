@@ -1,11 +1,13 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, Alert, Linking, Pressable, ScrollView, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, BackHandler, Linking, Pressable, ScrollView, Share, Text, View } from 'react-native';
 
+import { inviteLink } from '../invite';
 import type { HistoryEntry, LineController, LineState, SearchResult } from '../line';
 import { TIP_KEY } from '../storage';
 import { colors, fonts, type } from '../theme';
 import { Banner, Button, Field, formatTime, Header, layout, LinkButton, Monogram, Notice, SignalBar, TabBar } from '../ui';
+import { MyCodeScreen } from './MyCodeScreen';
 import { SettingsScreen } from './SettingsScreen';
 
 type Tab = 'contacts' | 'recent' | 'add' | 'settings';
@@ -177,7 +179,7 @@ function RecentTab({ controller, s }: { controller: LineController; s: LineState
 }
 
 /* ---------- Add ---------- */
-function AddTab({ controller, s }: { controller: LineController; s: LineState }) {
+function AddTab({ controller, s, onShowCode }: { controller: LineController; s: LineState; onShowCode: () => void }) {
   const [query, setQuery] = useState('');
   const [results, setResults] = useState<SearchResult[]>([]);
   const [searching, setSearching] = useState(false);
@@ -209,11 +211,31 @@ function AddTab({ controller, s }: { controller: LineController; s: LineState })
     }
   };
 
+  const shareLink = async () => {
+    try {
+      await Share.share({ message: `Add me on Line: ${inviteLink(s.server, s.me || '')}` });
+    } catch {
+      controller.showNotice('Could not open the share menu.');
+    }
+  };
+
   const q = query.trim();
   return (
     <ScrollView contentContainerStyle={{ paddingBottom: 32 }} keyboardShouldPersistTaps="handled">
       <View style={{ paddingHorizontal: 22 }}>
         <Notice text={s.notice} />
+        <View style={{ borderWidth: 1, borderColor: colors.hairline, borderRadius: 14, padding: 16, marginBottom: 22 }}>
+          <Text style={type.name}>Let friends add you</Text>
+          <Text style={[type.small, { marginTop: 4, marginBottom: 14 }]}>Show your code for a friend to scan, or send them your link.</Text>
+          <View style={{ flexDirection: 'row', gap: 10 }}>
+            <View style={{ flex: 1 }}>
+              <Button label="My code" kind="quiet" onPress={onShowCode} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Button label="Share link" kind="quiet" onPress={() => void shareLink()} />
+            </View>
+          </View>
+        </View>
         <Field label="Find someone by username" value={query} onChangeText={setQuery} placeholder="Start typing a username" />
       </View>
       {searching ? <ActivityIndicator color={colors.brass} style={{ marginTop: 8 }} /> : null}
@@ -251,7 +273,19 @@ export function MainScreen({
   onSignOut: () => void;
 }) {
   const [tab, setTab] = useState<Tab>('contacts');
+  const [showCode, setShowCode] = useState(false);
   const titles: Record<Tab, string> = { contacts: 'Contacts', recent: 'Recent', add: 'Add people', settings: 'Settings' };
+
+  useEffect(() => {
+    if (!showCode) return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      setShowCode(false);
+      return true;
+    });
+    return () => sub.remove();
+  }, [showCode]);
+
+  if (showCode) return <MyCodeScreen controller={controller} s={s} onBack={() => setShowCode(false)} />;
 
   return (
     <View style={{ flex: 1 }}>
@@ -262,7 +296,7 @@ export function MainScreen({
       <View style={{ flex: 1 }}>
         {tab === 'contacts' ? <ContactsTab controller={controller} s={s} goto={setTab} /> : null}
         {tab === 'recent' ? <RecentTab controller={controller} s={s} /> : null}
-        {tab === 'add' ? <AddTab controller={controller} s={s} /> : null}
+        {tab === 'add' ? <AddTab controller={controller} s={s} onShowCode={() => setShowCode(true)} /> : null}
         {tab === 'settings' ? <SettingsScreen controller={controller} s={s} onSignOut={onSignOut} /> : null}
       </View>
       <TabBar tabs={TABS} active={tab} onChange={setTab} />

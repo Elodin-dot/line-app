@@ -1,14 +1,16 @@
 import Constants from 'expo-constants';
 import { useFonts } from 'expo-font';
 import { StatusBar } from 'expo-status-bar';
-import { useEffect, useMemo, useSyncExternalStore } from 'react';
-import { AppState, KeyboardAvoidingView, Platform as RNPlatform, View } from 'react-native';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { AppState, KeyboardAvoidingView, Linking, Platform as RNPlatform, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 
+import { parseInvite } from './src/invite';
 import { LineController, type LineState } from './src/line';
 import { nativePlatform } from './src/platform';
 import { AuthScreen } from './src/screens/AuthScreen';
 import { CallScreen, IncomingScreen } from './src/screens/CallScreens';
+import { InviteSheet } from './src/screens/InviteSheet';
 import { MainScreen } from './src/screens/MainScreen';
 import { clearSession, loadServer, loadSession } from './src/storage';
 import { colors, fontFiles } from './src/theme';
@@ -65,6 +67,26 @@ export default function App() {
     return () => sub.remove();
   }, [controller]);
 
+  // A friend's invite (a scanned code or a tapped link) opens Line and asks "Add <name>?".
+  const [invite, setInvite] = useState<string | null>(null);
+  useEffect(() => {
+    let alive = true;
+    Linking.getInitialURL()
+      .then((url) => {
+        const name = parseInvite(url);
+        if (alive && name) setInvite(name);
+      })
+      .catch(() => {});
+    const sub = Linking.addEventListener('url', ({ url }) => {
+      const name = parseInvite(url);
+      if (name) setInvite(name);
+    });
+    return () => {
+      alive = false;
+      sub.remove();
+    };
+  }, []);
+
   const signOut = () => {
     void clearSession();
     controller.logout('');
@@ -84,6 +106,9 @@ export default function App() {
         <KeyboardAvoidingView style={{ flex: 1 }} behavior={RNPlatform.OS === 'ios' ? 'padding' : undefined}>
           {body}
         </KeyboardAvoidingView>
+        {invite && s.me && s.phase === 'idle' ? (
+          <InviteSheet key={invite} controller={controller} s={s} name={invite} onClose={() => setInvite(null)} />
+        ) : null}
       </SafeAreaView>
     </SafeAreaProvider>
   );
