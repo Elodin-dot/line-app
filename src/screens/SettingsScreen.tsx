@@ -4,7 +4,8 @@ import { Linking, ScrollView, Text, View } from 'react-native';
 
 import type { LineController, LineState } from '../line';
 import { colors, type } from '../theme';
-import { Button, Field, Header, Notice, PageHeader, Section, SettingRow, ToggleRow } from '../ui';
+import { THEME_MODES, type ThemeMode } from '../settings';
+import { Button, Field, Header, Notice, PageHeader, Section, Segmented, SettingRow, ToggleRow } from '../ui';
 
 type Page = null | 'password' | 'blocked' | 'background';
 
@@ -45,6 +46,16 @@ export function SettingsScreen({
           <SettingRow title="Sign out" danger last onPress={onSignOut} />
         </Section>
 
+        <Section title="Appearance" note="System follows your phone's light or dark mode.">
+          <View style={{ paddingVertical: 14 }}>
+            <Segmented<ThemeMode>
+              options={THEME_MODES.map((key) => ({ key, label: key === 'system' ? 'System' : key === 'light' ? 'Light' : 'Dark' }))}
+              value={st.theme}
+              onChange={(v) => set('theme', v)}
+            />
+          </View>
+        </Section>
+
         <Section
           title="Calls"
           note="When Line is closed or the phone is locked, an incoming call follows your phone's notification settings.">
@@ -56,6 +67,12 @@ export function SettingsScreen({
             caption="Turns the screen off and locks touches when you hold the phone to your ear. Not used on speaker."
             value={st.screenOffAtEar}
             onChange={(v) => set('screenOffAtEar', v)}
+          />
+          <ToggleRow
+            title="Noise cancellation"
+            caption="Strong filter for traffic, fans and crowds. Off uses the phone's basic filter. Applies to your next call."
+            value={st.noiseCancel}
+            onChange={(v) => set('noiseCancel', v)}
           />
           <ToggleRow title="Show response time" caption="Milliseconds next to the signal bars" value={st.showPing} onChange={(v) => set('showPing', v)} last />
         </Section>
@@ -80,7 +97,16 @@ export function SettingsScreen({
 
         <Section title="About">
           <SettingRow title="Server" caption={s.server.replace(/^https?:\/\//, '')} />
-          <SettingRow title="Version" caption={VERSION} last />
+          <SettingRow title="Version" caption={VERSION} />
+          <SettingRow
+            title="Last call setup"
+            caption={
+              s.lastSetup
+                ? `${(s.lastSetup.ms / 1000).toFixed(1)} s from answering to audio${s.lastSetup.early ? ' (connected while ringing)' : ''}`
+                : 'No call yet'
+            }
+            last
+          />
         </Section>
       </ScrollView>
     </View>

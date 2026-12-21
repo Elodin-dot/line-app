@@ -24,3 +24,10 @@ the Expo starter template, which wrongly said to use Expo Router. Line does not 
 - A native change (anything in `modules/`, `plugins/`, `app.json` plugins, new libraries) needs a new
   cloud build: `npx eas-cli build --profile preview --platform android`.
 - Before calling work done, run `npx tsc --noEmit` and `npm test`.
+- **Colours come from `src/theme.ts` at the moment they are drawn.** The app has a light and a dark theme.
+  Never copy a colour into a constant at the top of a file; read `colors.x` inside the component, or build
+  the styles with `themed(() => StyleSheet.create({...}))` as `src/ui.tsx` does. The QR code is the one
+  exception: it is always dark on ivory so scanners can read it.
+- **Calls join their room while ringing** (`startWarm` in `src/line.ts`) and only start audio on answer.
+  Keep it that way: starting the audio session or microphone while ringing changes the ringtone volume and
+  shows the microphone indicator.

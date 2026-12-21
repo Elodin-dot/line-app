@@ -14,7 +14,7 @@ import {
 } from 'react-native';
 
 import type { Signal } from './line';
-import { colors, fonts, radius, type } from './theme';
+import { colors, fonts, radius, themed, type } from './theme';
 
 export function formatTime(totalSeconds: number) {
   const m = String(Math.floor(totalSeconds / 60)).padStart(2, '0');
@@ -95,7 +95,7 @@ export function Button({
 }) {
   const fill =
     kind === 'primary' ? colors.brass : kind === 'danger' ? colors.garnet : colors.surface;
-  const ink = kind === 'primary' ? colors.onBrass : colors.text;
+  const ink = kind === 'primary' ? colors.onBrass : kind === 'danger' ? colors.onSolid : colors.text;
   return (
     <Pressable
       onPress={onPress}
@@ -136,7 +136,7 @@ export function RoundButton({
   label,
   onPress,
   fill,
-  ink = colors.text,
+  ink = colors.onSolid,
   size = 76,
   disabled = false,
   outlined = false,
@@ -303,6 +303,37 @@ export function ToggleRow({
   );
 }
 
+/** A small row of choices where exactly one is picked (used for the theme). */
+export function Segmented<T extends string>({
+  options,
+  value,
+  onChange,
+}: {
+  options: { key: T; label: string }[];
+  value: T;
+  onChange: (key: T) => void;
+}) {
+  return (
+    <View style={styles.segmented} accessibilityRole="radiogroup">
+      {options.map((o) => {
+        const on = o.key === value;
+        return (
+          <Pressable
+            key={o.key}
+            onPress={() => onChange(o.key)}
+            accessibilityRole="radio"
+            accessibilityState={{ selected: on }}
+            style={[styles.segment, on && { backgroundColor: colors.brass }]}>
+            <Text style={{ fontFamily: on ? fonts.semibold : fonts.medium, fontSize: 14, color: on ? colors.onBrass : colors.muted }}>
+              {o.label}
+            </Text>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
+
 /** A message that shows for a few seconds (notice from the controller). */
 export function Notice({ text }: { text: string }) {
   if (!text) return null;
@@ -380,7 +411,8 @@ export const layout = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: 14, paddingVertical: 12 },
 });
 
-const styles = StyleSheet.create({
+const styles = themed(() =>
+  StyleSheet.create({
   monogram: {
     backgroundColor: colors.surfaceHi,
     borderWidth: StyleSheet.hairlineWidth * 3,
@@ -413,4 +445,7 @@ const styles = StyleSheet.create({
   tabBar: { flexDirection: 'row', borderTopWidth: StyleSheet.hairlineWidth * 2, borderTopColor: colors.hairline, backgroundColor: colors.bg },
   tab: { flex: 1, alignItems: 'center', paddingBottom: 14, gap: 10 },
   tabMark: { width: 28, height: 2, borderRadius: 1 },
-});
+  segmented: { flexDirection: 'row', borderWidth: StyleSheet.hairlineWidth * 2, borderColor: colors.hairline, borderRadius: radius.pill, padding: 3, backgroundColor: colors.surface },
+  segment: { flex: 1, alignItems: 'center', justifyContent: 'center', height: 38, borderRadius: radius.pill },
+  })
+);

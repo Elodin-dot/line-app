@@ -28,13 +28,20 @@ class StubRoom implements AudioRoom {
   speaker: boolean | null = null;
   peers = 0;
   closed = false;
+  /** What happened, in order: connect, audio, mic:on, mic:off. */
+  events: string[] = [];
+  options: { noiseCancel?: boolean } | undefined;
+  failConnect = false;
   async connect(url: string, token: string, h: RoomHandlers) {
+    if (this.failConnect) throw new Error('network down');
     this.url = url;
     this.token = token;
     this.handlers = h;
+    this.events.push('connect');
   }
+  async startAudio() { this.events.push('audio'); }
   peerCount() { return this.peers; }
-  async setMicEnabled(on: boolean) { this.mic = on; }
+  async setMicEnabled(on: boolean) { this.mic = on; this.events.push(on ? 'mic:on' : 'mic:off'); }
   async setSpeaker(on: boolean) { this.speaker = on; }
   async disconnect() { this.closed = true; }
 }
@@ -49,6 +56,8 @@ type PhoneOpts = {
   dropGraceMs?: number;
   /** What the phone has saved from an earlier run. */
   savedSettings?: unknown;
+  /** Makes the Nth room this phone creates (0 is the first) fail to connect. */
+  failRoom?: (index: number) => boolean;
 };
 
 function makePhone(opts: PhoneOpts = {}) {
@@ -60,7 +69,13 @@ function makePhone(opts: PhoneOpts = {}) {
       log.sockets.push(sock);
       return sock as any;
     },
-    createRoom: () => { const r = new StubRoom(); log.rooms.push(r); return r; },
+    createRoom: (o) => {
+      const r = new StubRoom();
+      r.options = o;
+      r.failConnect = !!opts.failRoom?.(log.rooms.length);
+      log.rooms.push(r);
+      return r;
+    },
     ensureMic: async () => opts.mic ?? true,
     startTone: (k: ToneKind, o) => { log.tones.push('start:' + k); log.toneOpts.push(o); },
     proximity: (on: boolean) => { log.proximity.push(on); },
@@ -360,7 +375,8 @@ test('peer leaves the room: call ends and the other side is told', async () => {
   await a.c.invite('Moses');
   await until(() => b.c.getState().phase === 'ringing-in', 'rings');
   await b.c.accept();
-  await until(() => !!(a.log.rooms[0]?.handlers && b.log.rooms[0]?.handlers), 'rooms');
+  // The caller's room only counts once the caller knows the call was answered and has switched the mic on.
+  await until(() => a.log.rooms[0]?.mic === true, 'caller is in the call');
   a.log.rooms[0].peers = 1; a.log.rooms[0].handlers.onPeerJoined();
   a.log.rooms[0].handlers.onPeerLeft();
   assert.equal(a.c.getState().phase, 'idle');
@@ -604,6 +620,12 @@ test('settings: unknown or wrong-typed saved values fall back to the defaults', 
   assert.deepEqual(cleanSettings(undefined), DEFAULT_SETTINGS);
   assert.deepEqual(cleanSettings('nonsense'), DEFAULT_SETTINGS);
   assert.deepEqual(cleanSettings({ vibrate: false, ringSound: 'no', madeUp: true }), { ...DEFAULT_SETTINGS, vibrate: false });
+  // Theme: only the three known choices are kept.
+  assert.equal(DEFAULT_SETTINGS.theme, 'dark');
+  for (const t of ['system', 'light', 'dark']) assert.equal(cleanSettings({ theme: t }).theme, t);
+  for (const t of ['sepia', 3, null, undefined]) assert.equal(cleanSettings({ theme: t }).theme, 'dark');
+  assert.equal(cleanSettings({ noiseCancel: false }).noiseCancel, false);
+  assert.equal(cleanSettings({ noiseCancel: 'off' }).noiseCancel, true);
 });
 
 test('settings: saved ones are restored, changes are saved, and they decide how a call rings and keeps the screen on', async () => {
@@ -614,7 +636,7 @@ test('settings: saved ones are restored, changes are saved, and they decide how 
 
   p.c.setSetting('vibrate', false);
   assert.equal(p.c.getState().settings.vibrate, false);
-  assert.deepEqual(p.log.saved.at(-1), { ringSound: false, vibrate: false, keepScreenOn: false, screenOffAtEar: true, showPing: true });
+  assert.deepEqual(p.log.saved.at(-1), { ringSound: false, vibrate: false, keepScreenOn: false, screenOffAtEar: true, showPing: true, noiseCancel: true, theme: 'dark' });
 
   // A call placed with these settings: the tone is asked for quietly and the screen is left alone.
   assert.equal(await p.c.loadConfig(), true);
@@ -673,7 +695,7 @@ test('screen off at the ear: on while calling or talking, off on speaker, off wh
   assert.deepEqual(b.log.proximity, []); // a ringing phone is not at the ear yet
 
   await b.c.accept();
-  await until(() => a.log.rooms.length === 1 && b.log.rooms.length === 1, 'both join rooms');
+  await until(() => a.log.rooms[0]?.mic === true && b.log.rooms[0]?.mic === true, 'both are in the call');
   a.log.rooms[0].peers = 1; a.log.rooms[0].handlers.onPeerJoined();
   b.log.rooms[0].peers = 1; b.log.rooms[0].handlers.onPeerJoined();
   assert.equal(a.c.getState().phase, 'connected');
@@ -694,4 +716,115 @@ test('screen off at the ear: on while calling or talking, off on speaker, off wh
   assert.equal(a.log.proximity.at(-1), false);
   await until(() => b.c.getState().phase === 'idle', 'Moses idle');
   assert.equal(b.log.proximity.at(-1), false);
+});
+
+
+/* ---------- faster answering: the room is joined while it rings ---------- */
+test('both phones join the room while ringing; answering only starts the audio and the microphone', async () => {
+  const a = await signedIn('Daniel');
+  const b = await signedIn('Moses');
+  await until(() => a.c.getState().online.includes('Moses'), 'presence');
+  await a.c.invite('Moses');
+  await until(() => b.c.getState().phase === 'ringing-in', 'rings');
+  await until(() => a.log.rooms[0]?.token !== undefined && a.log.rooms[0].token !== '' && b.log.rooms[0]?.token !== undefined && b.log.rooms[0].token !== '', 'both joined while ringing');
+  const ra = a.log.rooms[0], rb = b.log.rooms[0];
+  // Joined, but nothing heard or sent, and the phone is not in call mode yet (it is still ringing).
+  assert.deepEqual(ra.events, ['connect']);
+  assert.deepEqual(rb.events, ['connect']);
+  assert.equal(a.c.getState().phase, 'ringing-out');
+  assert.equal(b.c.getState().phase, 'ringing-in');
+
+  // The caller is already in the room, so Moses is connected as soon as his audio and mic are on.
+  rb.peers = 1;
+  await b.c.accept();
+  await until(() => b.c.getState().phase === 'connected', 'Moses connected');
+  assert.deepEqual(rb.events, ['connect', 'audio', 'mic:on']);
+  await until(() => ra.events.includes('mic:on'), 'caller starts audio and mic on the answer');
+  assert.deepEqual(ra.events, ['connect', 'audio', 'mic:on']);
+  assert.equal(a.log.rooms.length, 1, 'no second room was created');
+  assert.equal(b.log.rooms.length, 1, 'no second room was created');
+
+  // The caller sees Moses in the room too.
+  ra.peers = 1; ra.handlers.onPeerJoined();
+  assert.equal(a.c.getState().phase, 'connected');
+  // How long it took is recorded, and says the room was ready early.
+  assert.equal(b.c.getState().lastSetup?.early, true);
+  assert.equal(typeof b.c.getState().lastSetup?.ms, 'number');
+  assert.equal(a.c.getState().lastSetup?.early, true);
+  a.c.end();
+  await until(() => b.c.getState().phase === 'idle', 'ended');
+  a.c.logout(''); b.c.logout('');
+});
+
+test('someone joining or leaving the room while it is still ringing does not change the call', async () => {
+  const a = await signedIn('Daniel');
+  const b = await signedIn('Moses');
+  await until(() => a.c.getState().online.includes('Moses'), 'presence');
+  await a.c.invite('Moses');
+  await until(() => b.c.getState().phase === 'ringing-in', 'rings');
+  await until(() => a.log.rooms[0]?.events.includes('connect'), 'caller joined');
+  const ra = a.log.rooms[0];
+  ra.peers = 1; ra.handlers.onPeerJoined();
+  assert.equal(a.c.getState().phase, 'ringing-out', 'the callee being in the room is not an answer');
+  ra.peers = 0; ra.handlers.onPeerLeft();
+  assert.equal(a.c.getState().phase, 'ringing-out', 'leaving the room while ringing does not hang up');
+  a.c.end();
+  await until(() => b.c.getState().phase === 'idle', 'ended');
+  a.c.logout(''); b.c.logout('');
+});
+
+test('declining or cancelling closes the room that was joined while ringing', async () => {
+  const a = await signedIn('Daniel');
+  const b = await signedIn('Moses');
+  await until(() => a.c.getState().online.includes('Moses'), 'presence');
+  await a.c.invite('Moses');
+  await until(() => b.c.getState().phase === 'ringing-in', 'rings');
+  await until(() => a.log.rooms[0]?.events.includes('connect') && b.log.rooms[0]?.events.includes('connect'), 'joined');
+  b.c.decline();
+  await until(() => a.c.getState().phase === 'idle', 'caller told');
+  await until(() => a.log.rooms[0].closed && b.log.rooms[0].closed, 'both rooms closed');
+
+  await a.c.invite('Moses');
+  await until(() => b.c.getState().phase === 'ringing-in', 'rings again');
+  await until(() => a.log.rooms[1]?.events.includes('connect') && b.log.rooms[1]?.events.includes('connect'), 'joined again');
+  a.c.end();
+  await until(() => b.c.getState().phase === 'idle', 'callee told');
+  await until(() => a.log.rooms[1].closed && b.log.rooms[1].closed, 'both rooms closed again');
+  assert.deepEqual(a.log.rooms[1].events.filter((e) => e !== 'connect'), [], 'no audio was ever started');
+  a.c.logout(''); b.c.logout('');
+});
+
+test('if joining while ringing fails, answering joins the normal way', async () => {
+  const a = await signedIn('Daniel');
+  const b = await signedIn('Moses', { failRoom: (i) => i === 0 });
+  await until(() => a.c.getState().online.includes('Moses'), 'presence');
+  await a.c.invite('Moses');
+  await until(() => b.c.getState().phase === 'ringing-in', 'rings');
+  await until(() => b.log.rooms[0]?.closed === true, 'the early attempt gave up');
+  await b.c.accept();
+  await until(() => b.log.rooms.length === 2, 'a second room is made on answer');
+  const rb = b.log.rooms[1];
+  await until(() => rb.events.includes('mic:on'), 'audio and mic on');
+  assert.deepEqual(rb.events, ['connect', 'audio', 'mic:on']);
+  rb.peers = 1; rb.handlers.onPeerJoined();
+  assert.equal(b.c.getState().phase, 'connected');
+  assert.equal(b.c.getState().lastSetup?.early, false);
+  a.c.end();
+  await until(() => b.c.getState().phase === 'idle', 'ended');
+  a.c.logout(''); b.c.logout('');
+});
+
+test('the noise cancellation setting is passed to the call room', async () => {
+  const a = await signedIn('Daniel');
+  const b = await signedIn('Moses', { savedSettings: { noiseCancel: false } });
+  await b.c.loadSettings();
+  await until(() => a.c.getState().online.includes('Moses'), 'presence');
+  await a.c.invite('Moses');
+  await until(() => b.c.getState().phase === 'ringing-in', 'rings');
+  await until(() => !!a.log.rooms[0] && !!b.log.rooms[0], 'rooms made');
+  assert.equal(a.log.rooms[0].options?.noiseCancel, true, 'on by default');
+  assert.equal(b.log.rooms[0].options?.noiseCancel, false, 'off when turned off');
+  a.c.end();
+  await until(() => b.c.getState().phase === 'idle', 'ended');
+  a.c.logout(''); b.c.logout('');
 });

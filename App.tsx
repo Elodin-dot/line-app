@@ -2,7 +2,7 @@ import Constants from 'expo-constants';
 import { useFonts } from 'expo-font';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
-import { AppState, KeyboardAvoidingView, Linking, Platform as RNPlatform, View } from 'react-native';
+import { AppState, KeyboardAvoidingView, Linking, Platform as RNPlatform, useColorScheme, View } from 'react-native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 
 import { parseInvite } from './src/invite';
@@ -13,7 +13,7 @@ import { CallScreen, IncomingScreen } from './src/screens/CallScreens';
 import { InviteSheet } from './src/screens/InviteSheet';
 import { MainScreen } from './src/screens/MainScreen';
 import { clearSession, loadServer, loadSession } from './src/storage';
-import { colors, fontFiles } from './src/theme';
+import { applyScheme, colors, fontFiles, type SchemeName } from './src/theme';
 
 const DEFAULT_SERVER: string =
   (Constants.expoConfig?.extra as { defaultServer?: string } | undefined)?.defaultServer ??
@@ -28,12 +28,22 @@ export default function App() {
   const s = useLine(controller);
   // If the fonts cannot load, the app still opens, in the phone's own font.
   const [fontsLoaded, fontError] = useFonts(fontFiles);
+  // Wait for the saved settings, so a light theme does not flash dark first.
+  const [settingsReady, setSettingsReady] = useState(false);
+
+  // Light, dark, or follow the phone. The palette is switched before the screens draw below, so
+  // they all use the same colours on this render.
+  const phoneScheme = useColorScheme();
+  const mode = s.settings.theme;
+  const scheme: SchemeName = mode === 'system' ? (phoneScheme === 'light' ? 'light' : 'dark') : mode;
+  applyScheme(scheme);
 
   // Load the settings and the saved server address, then ask the server who is allowed to sign in.
   useEffect(() => {
     let cancelled = false;
     (async () => {
       await controller.loadSettings();
+      if (!cancelled) setSettingsReady(true);
       const saved = await loadServer();
       if (cancelled) return;
       const server = saved || DEFAULT_SERVER;
@@ -93,7 +103,7 @@ export default function App() {
   };
 
   let body;
-  if (!fontsLoaded && !fontError) body = <View style={{ flex: 1, backgroundColor: colors.bg }} />;
+  if ((!fontsLoaded && !fontError) || !settingsReady) body = <View style={{ flex: 1, backgroundColor: colors.bg }} />;
   else if (!s.me) body = <AuthScreen controller={controller} s={s} />;
   else if (s.phase === 'ringing-in') body = <IncomingScreen controller={controller} s={s} />;
   else if (s.phase !== 'idle') body = <CallScreen controller={controller} s={s} />;
@@ -102,7 +112,7 @@ export default function App() {
   return (
     <SafeAreaProvider>
       <SafeAreaView style={{ flex: 1, backgroundColor: colors.bg }}>
-        <StatusBar style="light" />
+        <StatusBar style={scheme === 'dark' ? 'light' : 'dark'} />
         <KeyboardAvoidingView style={{ flex: 1 }} behavior={RNPlatform.OS === 'ios' ? 'padding' : undefined}>
           {body}
         </KeyboardAvoidingView>

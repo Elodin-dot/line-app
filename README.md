@@ -130,3 +130,21 @@ app opens straight onto a ringing call.
 - **Fewer permissions:** the unused storage permissions are now blocked in `app.json`.
 - **Package files changed:** `package.json` and `package-lock.json` include `qrcode-generator`. Copy them as they are and do not run `npm install` on the laptop.
 
+
+## V6: quicker answering, noise cancellation, light and dark themes (version 4.3.0)
+
+- **Answering is quicker.** Both phones join the call room while it is still ringing (no microphone, no
+  call audio, so the ringtone is untouched). Answering then only starts the call audio and the microphone.
+  If joining early fails for any reason, answering joins the normal way, so a call is never lost. Settings
+  > About > "Last call setup" shows how long the last call took from answering to audio.
+  Needs the server from this release (it hands out call tokens while ringing). Costs a little LiveKit time:
+  each side is in the room while the phone rings, up to 45 seconds.
+- **Noise cancellation (Krisp).** A new native module (`@livekit/react-native-krisp-noise-filter`, used
+  with LiveKit Cloud) filters traffic, fans and crowds from your voice. Settings > Calls > Noise
+  cancellation switches it; off uses the phone's basic filter. If Krisp cannot start, the basic filter is
+  switched back on, so your voice is never left unfiltered. The package needs an `overrides` entry in
+  `package.json` (its peer range predates the library version used here); do not remove it.
+- **Appearance.** Settings > Appearance: System, Light or Dark. Light is warm ivory with deep green ink;
+  Dark is the original night green. Colours live in `src/theme.ts` as two palettes.
+- **Package files changed.** Copy `package.json` and `package-lock.json` from this release and do not run
+  `npm install` (the cloud build uses `npm ci`).

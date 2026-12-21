@@ -24,7 +24,10 @@ export interface RoomHandlers {
 }
 
 export interface AudioRoom {
+  /** Joins the room. Starts no audio, so it can happen while the phone is still ringing. */
   connect(url: string, token: string, handlers: RoomHandlers): Promise<void>;
+  /** Starts the phone's call audio (speaker and earpiece routing). Call once the call is answered. */
+  startAudio(): Promise<void>;
   peerCount(): number;
   setMicEnabled(enabled: boolean): Promise<void>;
   setSpeaker(on: boolean): Promise<void>;
@@ -43,7 +46,7 @@ export interface SocketLike {
 export interface Platform {
   fetch: typeof fetch;
   createSocket(server: string, auth: { token: string }): SocketLike;
-  createRoom(): AudioRoom;
+  createRoom(options?: { noiseCancel?: boolean }): AudioRoom;
   ensureMic(): Promise<boolean>;
   startTone(kind: ToneKind, options?: { sound: boolean; vibrate: boolean }): void;
   stopTone(): void;
@@ -116,6 +119,8 @@ export interface LineState {
   speaker: boolean;
   connectedAt: number | null;
   callError: string;
+  /** How long the last call took from answering to audio, and whether the room was ready early. */
+  lastSetup: { ms: number; early: boolean } | null;
 }
 
 const REASONS: Record<string, (who: string) => string> = {
@@ -138,6 +143,15 @@ export class LineController {
   private listeners = new Set<() => void>();
   private socket: SocketLike | null = null;
   private room: AudioRoom | null = null;
+  /**
+   * The call room joined while the phone is still ringing, so answering only has to start the
+   * audio. It is used if it is ready, and the old way (join after answering) is the fallback.
+   */
+  private warm: { callId: string; room: AudioRoom; ready: Promise<boolean> } | null = null;
+  private acceptAt: number | null = null;
+  private setupEarly = false;
+  /** The call whose room is being joined (or already joined), so answering twice does not join twice. */
+  private joiningId: string | null = null;
   private sessionToken = '';
   private noticeTimer: ReturnType<typeof setTimeout> | null = null;
   /** A call put on screen from its notification, before the server has confirmed it. */
@@ -168,6 +182,7 @@ export class LineController {
     this.state = {
       server: normalizeServer(server),
       settings: { ...DEFAULT_SETTINGS },
+      lastSetup: null,
       configLoaded: false,
       configError: '',
       inviteRequired: false,
@@ -372,6 +387,7 @@ export class LineController {
 
   logout(message = '', forget = true) {
     if (this.state.phase !== 'idle') this.leaveCall({ notify: true });
+    this.dropWarm();
     const s = this.socket;
     this.socket = null;
     this.stopPing();
@@ -538,6 +554,7 @@ export class LineController {
     socket.on('call:ringing', (data: { id: string }) => {
       if (!mine() || this.state.phase !== 'ringing-out') return;
       this.set({ callId: data.id, canEnd: true });
+      this.startWarm(data.id);
     });
 
     socket.on('call:unavailable', (data: { to?: string; reason?: string }) => {
@@ -554,19 +571,26 @@ export class LineController {
       if (!mine() || this.endedIds.has(data.id)) return;
       if (this.state.phase !== 'idle') {
         // The call we already showed from its notification: the server has now confirmed it.
-        if (data.id === this.state.callId) this.confirmProvisional(data.id);
+        if (data.id === this.state.callId) {
+          this.confirmProvisional(data.id);
+          if (this.state.phase === 'ringing-in') this.startWarm(data.id);
+        }
         return;
       }
       this.set({ phase: 'ringing-in', callId: data.id, peer: data.from, callError: '' });
       this.platform.startTone('incoming', this.toneOptions());
       this.keepScreenOn();
+      this.startWarm(data.id);
     });
 
     socket.on('call:accepted', (data: { id: string }) => {
       if (!mine() || data.id !== this.state.callId) return;
       this.confirmProvisional(data.id);
       this.platform.stopTone();
-      this.set({ phase: 'connecting', canEnd: true });
+      if (this.acceptAt === null) this.acceptAt = Date.now();
+      // The answering phone may already be connected (it starts joining the moment Accept is tapped),
+      // so the server's confirmation must never move the call backwards.
+      this.set(this.state.phase === 'connected' ? { canEnd: true } : { phase: 'connecting', canEnd: true });
       void this.joinRoom();
       void this.loadContacts(); // whoever you talk to is added, so refresh the list
     });
@@ -640,6 +664,7 @@ export class LineController {
       this.leaveCall({ notify: true, message: 'Microphone is blocked, so the call was declined.' });
       return;
     }
+    this.acceptAt = Date.now();
     this.set({
       phase: 'connecting',
       canEnd: true,
@@ -650,6 +675,9 @@ export class LineController {
     });
     this.platform.callService?.(true);
     this.socket?.emit('call:accept', { id });
+    // Do not wait for the server to confirm: the room is usually joined already, so this is quick.
+    // If the call turns out to be over, the "ended" message tears everything down again.
+    void this.joinRoom();
   }
 
   decline() {
@@ -662,49 +690,117 @@ export class LineController {
   }
 
   /* ---------- the audio call ---------- */
-  private async fetchToken(): Promise<{ token: string; url: string }> {
-    const { callId } = this.state;
-    const res = await this.api('GET', `/api/token?callId=${encodeURIComponent(callId as string)}`);
+  private async fetchToken(callId: string): Promise<{ token: string; url: string }> {
+    const res = await this.api('GET', `/api/token?callId=${encodeURIComponent(callId)}`);
     if (!res.ok) throw new Error(res.data.error || 'Could not start the call');
     return res.data;
   }
 
   private peerConnected() {
     if (this.state.phase === 'idle') return;
+    if (this.state.phase !== 'connected' && this.acceptAt !== null) {
+      this.set({ lastSetup: { ms: Date.now() - this.acceptAt, early: this.setupEarly } });
+      this.acceptAt = null;
+    }
     this.set({ phase: 'connected', connectedAt: this.state.connectedAt ?? Date.now() });
+  }
+
+  /** What a room reports. Only the room this call is using may change the call. */
+  private roomHandlers(room: AudioRoom): RoomHandlers {
+    return {
+      onQuality: (q) => {
+        if (this.room !== room) return;
+        this.callQuality = q;
+        this.updateSignal();
+      },
+      onPeerJoined: () => {
+        if (this.room === room) this.peerConnected();
+      },
+      onPeerLeft: () => {
+        if (this.room === room) this.leaveCall({ notify: true, message: 'Call ended.' });
+      },
+      onDisconnected: () => {
+        // While still connecting, joinRoom's catch block reports the real error.
+        if (this.room === room && this.state.phase === 'connected') {
+          this.leaveCall({ notify: true, message: 'Call disconnected.' });
+        }
+      },
+    };
+  }
+
+  /**
+   * Joins the call's room while the phone is still ringing (both sides). No microphone and no audio
+   * session yet, so nothing is heard or sent. If it fails for any reason, answering falls back to
+   * joining the normal way, so a call is never lost because of this step.
+   */
+  private startWarm(callId: string) {
+    if (!this.state.me || !this.sessionToken || this.endedIds.has(callId)) return;
+    if (this.warm?.callId === callId) return;
+    this.dropWarm();
+    const room = this.platform.createRoom({ noiseCancel: this.state.settings.noiseCancel });
+    const warm: { callId: string; room: AudioRoom; ready: Promise<boolean> } = {
+      callId,
+      room,
+      ready: Promise.resolve(false),
+    };
+    this.warm = warm;
+    warm.ready = (async () => {
+      try {
+        const { token, url } = await this.fetchToken(callId);
+        if (this.warm !== warm) throw new Error('call is over');
+        await room.connect(url, token, this.roomHandlers(room));
+        if (this.warm !== warm) throw new Error('call is over');
+        return true;
+      } catch {
+        if (this.warm === warm) this.warm = null;
+        void room.disconnect().catch(() => {});
+        return false;
+      }
+    })();
+  }
+
+  private dropWarm() {
+    const warm = this.warm;
+    this.warm = null;
+    if (warm) void warm.room.disconnect().catch(() => {});
   }
 
   private async joinRoom() {
     const callId = this.state.callId;
+    if (!callId || this.joiningId === callId) return;
+    this.joiningId = callId;
+    const gone = () => this.state.callId !== callId || this.state.phase === 'idle';
     try {
-      const { token, url } = await this.fetchToken();
-      if (this.state.callId !== callId || this.state.phase === 'idle') return;
+      let room: AudioRoom | null = null;
 
-      const room = this.platform.createRoom();
-      this.room = room;
-      await room.connect(url, token, {
-        onQuality: (q) => {
-          if (this.room !== room) return;
-          this.callQuality = q;
-          this.updateSignal();
-        },
-        onPeerJoined: () => {
-          if (this.room === room) this.peerConnected();
-        },
-        onPeerLeft: () => {
-          if (this.room === room) this.leaveCall({ notify: true, message: 'Call ended.' });
-        },
-        onDisconnected: () => {
-          // While still connecting, the catch block below reports the real error.
-          if (this.room === room && this.state.phase === 'connected') {
-            this.leaveCall({ notify: true, message: 'Call disconnected.' });
-          }
-        },
-      });
-      if (this.room !== room) {
-        await room.disconnect();
-        return;
+      // Use the room joined during ringing, if it is ready (or about to be).
+      const warm = this.warm;
+      if (warm && warm.callId === callId && (await warm.ready) && this.warm === warm) {
+        this.warm = null;
+        room = warm.room;
+        this.setupEarly = true;
+        if (gone()) {
+          await room.disconnect();
+          return;
+        }
+        this.room = room;
       }
+
+      // Otherwise join now, the way every call worked before.
+      if (!room) {
+        const { token, url } = await this.fetchToken(callId);
+        if (gone()) return;
+        room = this.platform.createRoom({ noiseCancel: this.state.settings.noiseCancel });
+        this.room = room;
+        await room.connect(url, token, this.roomHandlers(room));
+        if (this.room !== room) {
+          await room.disconnect();
+          return;
+        }
+      }
+
+      await room.startAudio();
+      if (this.room !== room) return;
       await room.setMicEnabled(true);
       if (this.room === room && room.peerCount() > 0) this.peerConnected();
     } catch (err: any) {
@@ -750,6 +846,10 @@ export class LineController {
 
     // Reset first, so events that arrive while we shut down are ignored.
     this.room = null;
+    this.dropWarm();
+    this.joiningId = null;
+    this.acceptAt = null;
+    this.setupEarly = false;
     this.set({
       phase: 'idle',
       callId: null,

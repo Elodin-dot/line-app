@@ -87,7 +87,7 @@ export const nativePlatform: Platform = {
     });
   },
 
-  createRoom: () => new LiveKitAudioRoom(),
+  createRoom: (options) => new LiveKitAudioRoom(options),
 
   ensureMic,
 

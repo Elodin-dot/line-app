@@ -6,6 +6,10 @@
  * Settings are saved on the phone and restored on the next start; anything missing or
  * unknown in the saved copy falls back to its default, so adding one never breaks old installs.
  */
+/** How the app looks: follow the phone's light or dark mode, or always one of them. */
+export type ThemeMode = 'system' | 'light' | 'dark';
+export const THEME_MODES: ThemeMode[] = ['system', 'light', 'dark'];
+
 export interface Settings {
   /** Play the ringtone while the app is open and a call comes in. */
   ringSound: boolean;
@@ -17,6 +21,10 @@ export interface Settings {
   screenOffAtEar: boolean;
   /** Show the response time (in ms) next to the signal bars. */
   showPing: boolean;
+  /** Remove background noise from your voice during calls (Krisp). Applies from the next call. */
+  noiseCancel: boolean;
+  /** Light, dark, or follow the phone. */
+  theme: ThemeMode;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -25,16 +33,21 @@ export const DEFAULT_SETTINGS: Settings = {
   keepScreenOn: true,
   screenOffAtEar: true,
   showPing: true,
+  noiseCancel: true,
+  theme: 'dark',
 };
 
 /** Takes whatever was saved and keeps only the known settings that have the right type. */
 export function cleanSettings(raw: unknown): Settings {
   const out: Settings = { ...DEFAULT_SETTINGS };
   if (raw && typeof raw === 'object') {
+    const saved = raw as Record<string, unknown>;
     for (const key of Object.keys(DEFAULT_SETTINGS) as (keyof Settings)[]) {
-      const v = (raw as Record<string, unknown>)[key];
-      if (typeof v === 'boolean') out[key] = v;
+      if (key === 'theme') continue;
+      const v = saved[key];
+      if (typeof v === 'boolean') (out as any)[key] = v;
     }
+    if (THEME_MODES.includes(saved.theme as ThemeMode)) out.theme = saved.theme as ThemeMode;
   }
   return out;
 }
