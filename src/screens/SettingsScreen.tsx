@@ -1,13 +1,14 @@
 import Constants from 'expo-constants';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Linking, ScrollView, Text, View } from 'react-native';
 
 import type { LineController, LineState } from '../line';
 import { colors, type } from '../theme';
+import { RINGTONES, ringtoneLabel, type RingtoneId } from '../ringtones';
 import { THEME_MODES, type ThemeMode } from '../settings';
 import { Button, Field, Header, Notice, PageHeader, Section, Segmented, SettingRow, ToggleRow } from '../ui';
 
-type Page = null | 'password' | 'blocked' | 'background';
+type Page = null | 'password' | 'blocked' | 'background' | 'ringtone';
 
 const VERSION = Constants.expoConfig?.version ?? '';
 
@@ -31,6 +32,7 @@ export function SettingsScreen({
   if (page === 'password') return <PasswordPage controller={controller} onBack={back} />;
   if (page === 'blocked') return <BlockedPage controller={controller} s={s} onBack={back} />;
   if (page === 'background') return <BackgroundPage controller={controller} s={s} onBack={back} />;
+  if (page === 'ringtone') return <RingtonePage controller={controller} s={s} onBack={back} />;
 
   const set = controller.setSetting.bind(controller);
   const st = s.settings;
@@ -59,7 +61,8 @@ export function SettingsScreen({
         <Section
           title="Calls"
           note="When Line is closed or the phone is locked, an incoming call follows your phone's notification settings.">
-          <ToggleRow title="Ringtone in the app" caption="Plays while Line is open" value={st.ringSound} onChange={(v) => set('ringSound', v)} />
+          <SettingRow title="Ringtone" caption={ringtoneLabel(st.ringtone)} onPress={() => setPage('ringtone')} />
+          <ToggleRow title="Play the ringtone in the app" caption="Plays while Line is open" value={st.ringSound} onChange={(v) => set('ringSound', v)} />
           <ToggleRow title="Vibrate in the app" caption="Vibrates while Line is open" value={st.vibrate} onChange={(v) => set('vibrate', v)} />
           <ToggleRow title="Keep the screen on during calls" value={st.keepScreenOn} onChange={(v) => set('keepScreenOn', v)} />
           <ToggleRow
@@ -170,6 +173,50 @@ function BlockedPage({ controller, s, onBack }: { controller: LineController; s:
           />
         ))}
       </Section>
+    </ScrollView>
+  );
+}
+
+/* ---------- Ringtone ---------- */
+function RingtonePage({ controller, s, onBack }: { controller: LineController; s: LineState; onBack: () => void }) {
+  const [message, setMessage] = useState('');
+  const chosen = s.settings.ringtone;
+
+  // Stop any tone that is still playing when this page closes.
+  useEffect(() => () => controller.stopRingtonePreview(), [controller]);
+
+  const pick = async (id: RingtoneId) => {
+    controller.setSetting('ringtone', id);
+    setMessage('');
+    const played = await controller.previewRingtone(id);
+    if (!played && id === 'phone') {
+      setMessage(
+        "Line cannot play your phone's ringtone inside the app on this phone, so it uses Line's own ring while the app is open. When the phone is locked, your phone's ringtone still rings."
+      );
+    }
+  };
+
+  return (
+    <ScrollView contentContainerStyle={{ paddingHorizontal: 22, paddingTop: 14, paddingBottom: 40 }}>
+      <PageHeader title="Ringtone" onBack={onBack} />
+      <Section title="Choose a ringtone" note="Tap a ringtone to hear it. It rings when Line is open and when a call comes in with the phone locked.">
+        {RINGTONES.map((r, i) => (
+          <SettingRow
+            key={r.id}
+            title={r.label}
+            caption={r.note}
+            last={i === RINGTONES.length - 1}
+            onPress={() => void pick(r.id)}
+            right={chosen === r.id ? <Text style={[type.heading, { color: colors.brass }]}>✓</Text> : undefined}
+          />
+        ))}
+      </Section>
+      {message ? <Text style={[type.small, { marginBottom: 18 }]}>{message}</Text> : null}
+      <Button label="Choose another sound in Android settings" kind="quiet" onPress={() => controller.openRingtoneSettings()} />
+      <Text style={[type.caption, { marginTop: 10 }]}>
+        Opens Android's own sound picker for incoming calls, so any sound on your phone can ring when the phone is
+        locked. Line's own ring still plays while the app is open.
+      </Text>
     </ScrollView>
   );
 }

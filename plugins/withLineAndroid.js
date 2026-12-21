@@ -1,6 +1,6 @@
 // Local Expo config plugin for Line (runs during `expo prebuild`, in EAS):
 //  1. MainActivity may show over the lock screen and wake the screen (incoming call).
-//  2. Copies the ringtone into res/raw so the call notification channel can use it.
+//  2. Copies the ringtones into res/raw so the call notification channels can use them.
 //  3. Starts the app on the night-green colour instead of a white flash.
 //  4. Echo: the call library uses the phone's own echo canceller on Android 10 and newer, which is
 //     weak on some budget phones. This switches only that one setting to WebRTC's software echo
@@ -24,10 +24,16 @@ function withRingtone(config) {
   return withDangerousMod(config, [
     'android',
     (mod) => {
-      const src = path.join(mod.modRequest.projectRoot, 'assets', 'sounds', 'ringtone.wav');
+      const root = mod.modRequest.projectRoot;
       const dir = path.join(mod.modRequest.platformProjectRoot, 'app', 'src', 'main', 'res', 'raw');
       fs.mkdirSync(dir, { recursive: true });
-      fs.copyFileSync(src, path.join(dir, 'ringtone.wav'));
+      // The original ring keeps its name; the other tones are assets/sounds/ringtones/tone_<name>.wav.
+      fs.copyFileSync(path.join(root, 'assets', 'sounds', 'ringtone.wav'), path.join(dir, 'ringtone.wav'));
+      const tones = path.join(root, 'assets', 'sounds', 'ringtones');
+      for (const file of fs.existsSync(tones) ? fs.readdirSync(tones) : []) {
+        // Android resource names are lower case letters, digits and underscores only.
+        if (/^[a-z0-9_]+\.wav$/.test(file)) fs.copyFileSync(path.join(tones, file), path.join(dir, file));
+      }
       return mod;
     },
   ]);

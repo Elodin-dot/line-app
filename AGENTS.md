@@ -31,3 +31,6 @@ the Expo starter template, which wrongly said to use Expo Router. Line does not 
 - **Calls join their room while ringing** (`startWarm` in `src/line.ts`) and only start audio on answer.
   Keep it that way: starting the audio session or microphone while ringing changes the ringtone volume and
   shows the microphone indicator.
+- **Ringtones:** to add one, put `tone_<name>.wav` in `assets/sounds/ringtones/` (lower case letters, digits and
+  underscores; 3 to 5 seconds, ending in silence), add it to `src/ringtones.ts` and to `RINGTONE_FILES` in
+  `src/platform.ts`. `test/ringtones.test.ts` checks the files.

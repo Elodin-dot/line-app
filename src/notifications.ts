@@ -1,3 +1,4 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { getMessaging, setBackgroundMessageHandler } from '@react-native-firebase/messaging';
 import notifee, {
   AndroidCategory,
@@ -7,24 +8,40 @@ import notifee, {
   AndroidVisibility,
 } from 'react-native-notify-kit';
 
+import { callChannelId, channelSound, DEFAULT_RINGTONE, RINGTONES, type RingtoneId } from './ringtones';
+import { cleanSettings, SETTINGS_KEY } from './settings';
+
 // Channel settings cannot be changed after creation, so a new design needs a new id.
-const CALL_CHANNEL = 'line-calls-v1';
 const ONGOING_CHANNEL = 'line-ongoing-v1';
 const MISSED_CHANNEL = 'line-missed-v1';
 const CALL_PREFIX = 'call-';
 const MISSED_PREFIX = 'missed-';
 const ONGOING_ID = 'line-ongoing';
 
-export async function ensureChannels() {
+/** The ringtone the person chose. Read straight from storage, because this also runs while the app is closed. */
+export async function savedRingtone(): Promise<RingtoneId> {
+  try {
+    const raw = await AsyncStorage.getItem(SETTINGS_KEY);
+    return raw ? cleanSettings(JSON.parse(raw)).ringtone : DEFAULT_RINGTONE;
+  } catch {
+    return DEFAULT_RINGTONE;
+  }
+}
+
+async function createCallChannel(tone: RingtoneId) {
   await notifee.createChannel({
-    id: CALL_CHANNEL,
+    id: callChannelId(tone),
     name: 'Incoming calls',
     importance: AndroidImportance.HIGH,
     visibility: AndroidVisibility.PUBLIC,
-    sound: 'ringtone', // res/raw/ringtone.wav, copied in by plugins/withLineAndroid.js
+    sound: channelSound(tone), // a file in res/raw (copied in by plugins/withLineAndroid.js) or the phone's ringtone
     vibration: true,
     vibrationPattern: [300, 400, 200, 400],
   });
+}
+
+export async function ensureChannels(tone?: RingtoneId) {
+  await createCallChannel(tone ?? (await savedRingtone()));
   await notifee.createChannel({
     id: ONGOING_CHANNEL,
     name: 'Call in progress',
@@ -40,13 +57,14 @@ export async function ensureChannels() {
 
 /** Rings: a full-screen call notification over the lock screen, with the ringtone repeating. */
 export async function showIncomingCall(callId: string, caller: string, ringMs: number) {
-  await ensureChannels();
+  const tone = await savedRingtone();
+  await ensureChannels(tone);
   await notifee.displayNotification({
     id: CALL_PREFIX + callId,
     title: 'Incoming call',
     body: caller,
     android: {
-      channelId: CALL_CHANNEL,
+      channelId: callChannelId(tone),
       category: AndroidCategory.CALL,
       importance: AndroidImportance.HIGH,
       visibility: AndroidVisibility.PUBLIC,
@@ -58,6 +76,23 @@ export async function showIncomingCall(callId: string, caller: string, ringMs: n
       fullScreenAction: { id: 'default', launchActivity: 'default' },
     },
   });
+}
+
+/**
+ * Makes the chosen ringtone the one the lock-screen ring uses, and removes the other tones' channels so
+ * the phone's own settings do not fill up with copies of "Incoming calls".
+ */
+export async function applyRingtone(tone: RingtoneId) {
+  await createCallChannel(tone);
+  for (const r of RINGTONES) {
+    if (r.id !== tone) await notifee.deleteChannel(callChannelId(r.id)).catch(() => {});
+  }
+}
+
+/** Opens Android's own sound settings for incoming calls, where any sound on the phone can be picked. */
+export async function openRingtoneSettings(tone: RingtoneId) {
+  await createCallChannel(tone);
+  await notifee.openNotificationSettings(callChannelId(tone));
 }
 
 /** A quiet note that someone rang and was not answered. One per person, so repeats do not pile up. */

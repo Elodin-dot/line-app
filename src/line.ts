@@ -9,6 +9,7 @@
 
 import { computeSignal, NO_SIGNAL, type CallQuality, type Signal } from './signal';
 import { cleanSettings, DEFAULT_SETTINGS, type Settings } from './settings';
+import type { RingtoneId } from './ringtones';
 export type { Settings } from './settings';
 export type { CallQuality, Signal } from './signal';
 
@@ -48,8 +49,15 @@ export interface Platform {
   createSocket(server: string, auth: { token: string }): SocketLike;
   createRoom(options?: { noiseCancel?: boolean }): AudioRoom;
   ensureMic(): Promise<boolean>;
-  startTone(kind: ToneKind, options?: { sound: boolean; vibrate: boolean }): void;
+  startTone(kind: ToneKind, options?: { sound: boolean; vibrate: boolean; tone?: RingtoneId }): void;
   stopTone(): void;
+  /** Makes this ringtone the one the lock-screen ring uses. */
+  applyRingtone?(tone: RingtoneId): void;
+  /** Plays a ringtone for a few seconds. Resolves false when it could not be played inside the app. */
+  previewTone?(tone: RingtoneId): Promise<boolean>;
+  stopPreview?(): void;
+  /** Opens Android's own sound settings for incoming calls. */
+  openRingtoneSettings?(tone: RingtoneId): void;
   keepAwake(on: boolean): void;
   /** Keeps the app alive (microphone) while a call is on. Optional: not needed in tests. */
   callService?(on: boolean): void;
@@ -994,8 +1002,8 @@ export class LineController {
 
   /* ---------- settings ---------- */
   private toneOptions() {
-    const { ringSound, vibrate } = this.state.settings;
-    return { sound: ringSound, vibrate };
+    const { ringSound, vibrate, ringtone } = this.state.settings;
+    return { sound: ringSound, vibrate, tone: ringtone };
   }
 
   private keepScreenOn() {
@@ -1020,6 +1028,21 @@ export class LineController {
     } catch {
       // not saved: it still applies until the app closes
     }
+    // The lock-screen ring is made by Android from a notification channel, which has to be switched too.
+    if (key === 'ringtone') this.platform.applyRingtone?.(value as RingtoneId);
+  }
+
+  /** Plays a ringtone for a few seconds. Resolves false when it could not be played inside the app. */
+  async previewRingtone(tone: RingtoneId): Promise<boolean> {
+    return (await this.platform.previewTone?.(tone)) ?? false;
+  }
+
+  stopRingtonePreview() {
+    this.platform.stopPreview?.();
+  }
+
+  openRingtoneSettings() {
+    this.platform.openRingtoneSettings?.(this.state.settings.ringtone);
   }
 
   /** Changes the password of the signed-in account. `message` is ready to show. */

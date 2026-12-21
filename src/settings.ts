@@ -1,3 +1,5 @@
+import { DEFAULT_RINGTONE, isRingtone, type RingtoneId } from './ringtones';
+
 /**
  * Settings the person can change. To add one:
  *  1. add it to `Settings` and `DEFAULT_SETTINGS` below,
@@ -9,6 +11,9 @@
 /** How the app looks: follow the phone's light or dark mode, or always one of them. */
 export type ThemeMode = 'system' | 'light' | 'dark';
 export const THEME_MODES: ThemeMode[] = ['system', 'light', 'dark'];
+
+/** Where the app keeps its settings on the phone. Read by the lock-screen ring too, so it lives here. */
+export const SETTINGS_KEY = 'line.settings';
 
 export interface Settings {
   /** Play the ringtone while the app is open and a call comes in. */
@@ -25,6 +30,8 @@ export interface Settings {
   noiseCancel: boolean;
   /** Light, dark, or follow the phone. */
   theme: ThemeMode;
+  /** The sound an incoming call makes. */
+  ringtone: RingtoneId;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -35,6 +42,7 @@ export const DEFAULT_SETTINGS: Settings = {
   showPing: true,
   noiseCancel: true,
   theme: 'dark',
+  ringtone: DEFAULT_RINGTONE,
 };
 
 /** Takes whatever was saved and keeps only the known settings that have the right type. */
@@ -43,11 +51,12 @@ export function cleanSettings(raw: unknown): Settings {
   if (raw && typeof raw === 'object') {
     const saved = raw as Record<string, unknown>;
     for (const key of Object.keys(DEFAULT_SETTINGS) as (keyof Settings)[]) {
-      if (key === 'theme') continue;
+      if (key === 'theme' || key === 'ringtone') continue;
       const v = saved[key];
       if (typeof v === 'boolean') (out as any)[key] = v;
     }
     if (THEME_MODES.includes(saved.theme as ThemeMode)) out.theme = saved.theme as ThemeMode;
+    if (isRingtone(saved.ringtone)) out.ringtone = saved.ringtone;
   }
   return out;
 }

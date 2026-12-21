@@ -61,7 +61,7 @@ type PhoneOpts = {
 };
 
 function makePhone(opts: PhoneOpts = {}) {
-  const log = { sockets: [] as any[], tones: [] as string[], awake: [] as boolean[], rooms: [] as StubRoom[], service: [] as boolean[], push: [] as string[], toneOpts: [] as any[], saved: [] as any[], proximity: [] as boolean[] };
+  const log = { sockets: [] as any[], tones: [] as string[], awake: [] as boolean[], rooms: [] as StubRoom[], service: [] as boolean[], push: [] as string[], toneOpts: [] as any[], saved: [] as any[], proximity: [] as boolean[], ringtones: [] as string[] };
   const platform: Platform = {
     fetch: (i, init) => fetch(i, init),
     createSocket: (server, auth) => {
@@ -82,6 +82,10 @@ function makePhone(opts: PhoneOpts = {}) {
     loadSettings: async () => opts.savedSettings,
     saveSettings: (st) => { log.saved.push(st); },
     stopTone: () => { log.tones.push('stop'); },
+    applyRingtone: (tone) => { log.ringtones.push('apply:' + tone); },
+    previewTone: async (tone) => { log.ringtones.push('preview:' + tone); return tone !== 'phone'; },
+    stopPreview: () => { log.ringtones.push('stop-preview'); },
+    openRingtoneSettings: (tone) => { log.ringtones.push('open:' + tone); },
     keepAwake: (on) => { log.awake.push(on); },
     callService: (on) => { log.service.push(on); },
     // Called synchronously by the controller, so `c.getState().me` is still the signed-in name.
@@ -624,6 +628,10 @@ test('settings: unknown or wrong-typed saved values fall back to the defaults', 
   assert.equal(DEFAULT_SETTINGS.theme, 'dark');
   for (const t of ['system', 'light', 'dark']) assert.equal(cleanSettings({ theme: t }).theme, t);
   for (const t of ['sepia', 3, null, undefined]) assert.equal(cleanSettings({ theme: t }).theme, 'dark');
+  // Ringtone: only the known ones are kept.
+  assert.equal(DEFAULT_SETTINGS.ringtone, 'line');
+  for (const r of ['line', 'brass', 'marimba', 'glass', 'drift', 'classic', 'phone']) assert.equal(cleanSettings({ ringtone: r }).ringtone, r);
+  for (const r of ['siren', 7, null, undefined, true]) assert.equal(cleanSettings({ ringtone: r }).ringtone, 'line');
   assert.equal(cleanSettings({ noiseCancel: false }).noiseCancel, false);
   assert.equal(cleanSettings({ noiseCancel: 'off' }).noiseCancel, true);
 });
@@ -636,7 +644,7 @@ test('settings: saved ones are restored, changes are saved, and they decide how 
 
   p.c.setSetting('vibrate', false);
   assert.equal(p.c.getState().settings.vibrate, false);
-  assert.deepEqual(p.log.saved.at(-1), { ringSound: false, vibrate: false, keepScreenOn: false, screenOffAtEar: true, showPing: true, noiseCancel: true, theme: 'dark' });
+  assert.deepEqual(p.log.saved.at(-1), { ringSound: false, vibrate: false, keepScreenOn: false, screenOffAtEar: true, showPing: true, noiseCancel: true, theme: 'dark', ringtone: 'line' });
 
   // A call placed with these settings: the tone is asked for quietly and the screen is left alone.
   assert.equal(await p.c.loadConfig(), true);
@@ -646,7 +654,7 @@ test('settings: saved ones are restored, changes are saved, and they decide how 
   await until(() => p.c.getState().online.includes('Moses'), 'Daniel sees Moses online');
   p.c.invite('Moses');
   await until(() => p.c.getState().phase === 'ringing-out', 'ringing out');
-  assert.deepEqual(p.log.toneOpts.at(-1), { sound: false, vibrate: false });
+  assert.deepEqual(p.log.toneOpts.at(-1), { sound: false, vibrate: false, tone: 'line' });
   assert.deepEqual(p.log.awake, []);
   p.c.end();
   await until(() => p.c.getState().phase === 'idle', 'back to idle');
@@ -827,4 +835,55 @@ test('the noise cancellation setting is passed to the call room', async () => {
   a.c.end();
   await until(() => b.c.getState().phase === 'idle', 'ended');
   a.c.logout(''); b.c.logout('');
+});
+
+
+/* ---------- ringtone choice ---------- */
+test('choosing a ringtone is saved, switches the lock-screen ring, and is used when a call comes in', async () => {
+  const a = await signedIn('Daniel');
+  const b = await signedIn('Moses');
+  await until(() => a.c.getState().online.includes('Moses'), 'presence');
+
+  // Chosen on Moses' phone: saved, and the lock-screen ring is switched to match.
+  b.c.setSetting('ringtone', 'marimba');
+  assert.equal(b.c.getState().settings.ringtone, 'marimba');
+  assert.equal(b.log.saved.at(-1).ringtone, 'marimba');
+  assert.deepEqual(b.log.ringtones, ['apply:marimba']);
+  // Other settings do not touch the ring.
+  b.c.setSetting('vibrate', false);
+  assert.deepEqual(b.log.ringtones, ['apply:marimba']);
+
+  await a.c.invite('Moses');
+  await until(() => b.c.getState().phase === 'ringing-in', 'rings');
+  const opts = b.log.toneOpts.at(-1);
+  assert.equal(opts.tone, 'marimba', 'the app rings with the chosen tone');
+  assert.equal(opts.vibrate, false);
+  // The caller hears the ringback, whatever ringtone the other person chose.
+  assert.equal(a.log.toneOpts.at(-1).tone, 'line');
+
+  a.c.end();
+  await until(() => b.c.getState().phase === 'idle', 'ended');
+  a.c.logout(''); b.c.logout('');
+});
+
+test('previewing a ringtone, stopping it, and opening the phone sound settings', async () => {
+  const p = await signedIn('Daniel');
+  assert.equal(await p.c.previewRingtone('brass'), true);
+  assert.equal(await p.c.previewRingtone('phone'), false, 'false when the phone would not play it inside the app');
+  p.c.stopRingtonePreview();
+  p.c.setSetting('ringtone', 'glass');
+  p.c.openRingtoneSettings();
+  assert.deepEqual(p.log.ringtones, ['preview:brass', 'preview:phone', 'stop-preview', 'apply:glass', 'open:glass']);
+  p.c.logout('');
+});
+
+test('a saved ringtone comes back after a restart, and an unknown one falls back to Line', async () => {
+  const saved = await signedIn('Daniel', { savedSettings: { ringtone: 'drift' } });
+  await saved.c.loadSettings();
+  assert.equal(saved.c.getState().settings.ringtone, 'drift');
+  saved.c.logout('');
+  const odd = await signedIn('Moses', { savedSettings: { ringtone: 'not-a-tone' } });
+  await odd.c.loadSettings();
+  assert.equal(odd.c.getState().settings.ringtone, 'line');
+  odd.c.logout('');
 });

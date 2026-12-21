@@ -9,43 +9,89 @@ import { io } from 'socket.io-client';
 import type { Platform, ToneKind } from './line';
 import { LiveKitAudioRoom } from './livekitRoom';
 import {
+  applyRingtone,
   askNotificationPermission,
   clearMissedCalls,
   dismissIncomingCall,
   ensureChannels,
   getRingingCall,
+  openRingtoneSettings,
   setCallService,
 } from './notifications';
+import { PHONE_RINGTONE_URI, type RingtoneId } from './ringtones';
+import { SETTINGS_KEY } from './settings';
 
 const KEEP_AWAKE_TAG = 'line-call';
-const SETTINGS_KEY = 'line.settings';
 
-const players: Partial<Record<ToneKind, AudioPlayer>> = {};
-let currentTone: ToneKind | null = null;
+// The bundled ringtones. (They also sit in res/raw for the lock-screen ring; see plugins/withLineAndroid.js.)
+const RINGTONE_FILES: Record<Exclude<RingtoneId, 'phone'>, number> = {
+  line: require('../assets/sounds/ringtone.wav'),
+  brass: require('../assets/sounds/ringtones/tone_brass.wav'),
+  marimba: require('../assets/sounds/ringtones/tone_marimba.wav'),
+  glass: require('../assets/sounds/ringtones/tone_glass.wav'),
+  drift: require('../assets/sounds/ringtones/tone_drift.wav'),
+  classic: require('../assets/sounds/ringtones/tone_classic.wav'),
+};
+const RINGBACK_FILE: number = require('../assets/sounds/ringback.wav');
+
+const players: Record<string, AudioPlayer> = {};
+let currentKey: string | null = null;
+let previewTimer: ReturnType<typeof setTimeout> | null = null;
+
+const keyFor = (kind: ToneKind, tone: RingtoneId) => (kind === 'incoming' ? `incoming:${tone}` : 'ringback');
 
 function silence() {
-  if (currentTone) {
+  if (currentKey) {
     try {
-      players[currentTone]?.pause();
+      players[currentKey]?.pause();
     } catch {
       // ignore
     }
-    currentTone = null;
+    currentKey = null;
   }
   Vibration.cancel();
 }
 
-function playerFor(kind: ToneKind): AudioPlayer {
-  let p = players[kind];
+function playerFor(kind: ToneKind, tone: RingtoneId): AudioPlayer {
+  const key = keyFor(kind, tone);
+  let p = players[key];
   if (!p) {
-    p =
-      kind === 'incoming'
-        ? createAudioPlayer(require('../assets/sounds/ringtone.wav'))
-        : createAudioPlayer(require('../assets/sounds/ringback.wav'));
+    const source =
+      kind === 'ringback' ? RINGBACK_FILE : tone === 'phone' ? { uri: PHONE_RINGTONE_URI } : RINGTONE_FILES[tone];
+    p = createAudioPlayer(source);
     p.loop = true;
-    players[kind] = p;
+    players[key] = p;
   }
   return p;
+}
+
+/** Starts a tone repeating and remembers which one, so silence() can stop it. */
+function startLoop(kind: ToneKind, tone: RingtoneId): AudioPlayer {
+  currentKey = keyFor(kind, tone);
+  const p = playerFor(kind, tone);
+  void setAudioModeAsync({ playsInSilentMode: true });
+  void p.seekTo(0);
+  p.play();
+  return p;
+}
+
+/**
+ * The phone's own ringtone is read from Android's settings. If this phone does not let the app play it
+ * (nothing is playing a moment later), Line's own ring is used instead so a call is never silent.
+ */
+function fallBackIfPhoneRingtoneSilent() {
+  setTimeout(() => {
+    if (currentKey !== keyFor('incoming', 'phone')) return; // already stopped or answered
+    const p = players[currentKey];
+    if (p && !p.playing) {
+      silence();
+      try {
+        startLoop('incoming', 'line');
+      } catch {
+        // stay quiet rather than break the call
+      }
+    }
+  }, 1500);
 }
 
 async function ensureMic(): Promise<boolean> {
@@ -102,12 +148,10 @@ export const nativePlatform: Platform = {
       void dismissIncomingCall().catch(() => {});
     }
     if (sound) {
-      currentTone = kind;
       try {
-        void setAudioModeAsync({ playsInSilentMode: true });
-        const p = playerFor(kind);
-        void p.seekTo(0);
-        p.play();
+        const tone = options?.tone ?? 'line';
+        startLoop(kind, tone);
+        if (kind === 'incoming' && tone === 'phone') fallBackIfPhoneRingtoneSilent();
       } catch {
         // A missing ringtone must never break a call.
       }
@@ -135,6 +179,37 @@ export const nativePlatform: Platform = {
   stopTone() {
     silence();
     void dismissIncomingCall().catch(() => {});
+  },
+
+  applyRingtone(tone) {
+    void applyRingtone(tone).catch(() => {});
+  },
+
+  /** Plays a tone for a few seconds. Resolves false when this phone would not play it inside the app. */
+  async previewTone(tone) {
+    if (previewTimer) clearTimeout(previewTimer);
+    silence();
+    try {
+      const p = startLoop('incoming', tone);
+      previewTimer = setTimeout(silence, 6000);
+      if (tone !== 'phone') return true;
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      if (p.playing) return true;
+      silence();
+      return false;
+    } catch {
+      silence();
+      return false;
+    }
+  },
+
+  stopPreview() {
+    if (previewTimer) clearTimeout(previewTimer);
+    silence();
+  },
+
+  openRingtoneSettings(tone) {
+    void openRingtoneSettings(tone).catch(() => {});
   },
 
   callService(on) {

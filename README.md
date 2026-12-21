@@ -148,3 +148,21 @@ app opens straight onto a ringing call.
   Dark is the original night green. Colours live in `src/theme.ts` as two palettes.
 - **Package files changed.** Copy `package.json` and `package-lock.json` from this release and do not run
   `npm install` (the cloud build uses `npm ci`).
+
+## V6.1: ringtones (version 4.3.1)
+
+- **Settings > Calls > Ringtone** lists seven choices: Line (the original), Brass, Marimba, Glass, Drift and
+  Classic, and **My phone's ringtone**, which follows the ringtone set in Android's own sound settings.
+  Tapping one plays it. The choice is used when Line is open and when a call rings the locked phone.
+- **How the lock-screen ring works:** Android plays that sound from a notification channel, and a channel's
+  sound cannot be changed once it exists. So each ringtone has its own channel (`src/ringtones.ts`), the
+  chosen one is created when you pick it, and the others are removed. The original ring keeps the channel id
+  it always had.
+- **Any sound on the phone:** "Choose another sound in Android settings" opens Android's own picker for the
+  incoming-call channel. (Line does not ask for permission to read the phone's music or sound files.)
+- **My phone's ringtone inside the app:** Line tries to play it itself. If the phone does not allow that
+  (nothing is playing 1.5 seconds later), Line's own ring is used while the app is open. The locked-phone
+  ring is made by Android, so it still uses the phone's ringtone.
+- The five new tones are original and made by `tools/make-ringtones.py` (needs Python and numpy); run it to
+  change them. Each file is in `assets/sounds/ringtones/` and `plugins/withLineAndroid.js` copies them into
+  the Android app.
