@@ -1,8 +1,7 @@
 /**
  * Line's look, in one place. Change a value here and the whole app follows.
  *
- * Night green and brass: the green is the deep colour of a Lagos night, the brass is the
- * colour of old telephone fittings. Headings use Marcellus (a classical serif), everything
+ * Quantum Frost: cold, clear air in a silent lab. Headings use Marcellus (a classical serif), everything
  * else uses Hanken Grotesk. Fonts are loaded in App.tsx from assets/fonts.
  */
 import type { TextStyle } from 'react-native';
@@ -29,37 +28,42 @@ export interface Palette {
   onSolid: string;
 }
 
-/** Night green and brass (the original look). */
+/**
+ * Quantum Frost, dark: deep navy ink with frost-blue accents. The six palette colours are
+ * #0D1424, #22334F, #46607F, #7E99B3, #C3D3E0 and #F4F8FB. The key called `brass` is the accent
+ * colour (primary buttons, active tab, links); the name is kept from the first design so the
+ * screens did not have to change.
+ */
 export const darkPalette: Palette = {
-  bg: '#0B1F1B', // night green
-  surface: '#12302A', // raised areas: fields, cards
-  surfaceHi: '#183A31', // pressed rows, avatar fill
-  hairline: 'rgba(236, 226, 200, 0.14)', // thin dividers and borders
-  text: '#F3EBD9', // ivory
-  muted: '#9DAA9F', // sage grey, for secondary text
-  brass: '#C8A25A', // the accent: primary buttons, active tab, links
-  brassSoft: 'rgba(200, 162, 90, 0.16)',
-  onBrass: '#1B1405', // text on a brass button
+  bg: '#0D1424', // ink navy
+  surface: '#18253B', // raised areas: fields, cards (between #0D1424 and #22334F)
+  surfaceHi: '#22334F', // pressed rows, avatar fill
+  hairline: 'rgba(195, 211, 224, 0.16)', // thin dividers and borders
+  text: '#F4F8FB', // frost white
+  muted: '#7E99B3', // mist blue, for secondary text
+  brass: '#C3D3E0', // the accent: primary buttons, active tab, links
+  brassSoft: 'rgba(195, 211, 224, 0.14)',
+  onBrass: '#0D1424', // text on an accent button
   garnet: '#B5443C', // decline, end call, destructive actions
-  garnetText: '#E08A80', // garnet as text on the dark background
+  garnetText: '#E8908A', // garnet as text on the dark background
   go: '#2F7449', // accept a call
   online: '#8CC7A0', // presence dot and "good" signal
   warn: '#D9A441', // fair signal, reconnecting
-  warnBg: '#33290F',
-  onSolid: '#F3EBD9',
+  warnBg: '#2B2A1C',
+  onSolid: '#F4F8FB',
 };
 
-/** Warm ivory paper with deep green ink; the brass is darkened so it stays readable on light. */
+/** Quantum Frost, light: frost-white paper, navy ink, and #22334F as the accent. */
 export const lightPalette: Palette = {
-  bg: '#F6F0E3',
-  surface: '#FBF8EF',
-  surfaceHi: '#E9DEC6',
-  hairline: 'rgba(16, 35, 31, 0.15)',
-  text: '#10231F',
-  muted: '#56675E',
-  brass: '#85651D',
-  brassSoft: 'rgba(133, 101, 29, 0.16)',
-  onBrass: '#FFF8E7',
+  bg: '#F4F8FB',
+  surface: '#FFFFFF',
+  surfaceHi: '#C3D3E0',
+  hairline: 'rgba(13, 20, 36, 0.14)',
+  text: '#0D1424',
+  muted: '#46607F',
+  brass: '#22334F',
+  brassSoft: 'rgba(34, 51, 79, 0.10)',
+  onBrass: '#F4F8FB',
   garnet: '#A93A33',
   garnetText: '#A93A33',
   go: '#2D7A4D',

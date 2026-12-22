@@ -1,6 +1,6 @@
 import Constants from 'expo-constants';
 import { useEffect, useState } from 'react';
-import { Linking, ScrollView, Text, View } from 'react-native';
+import { Alert, Linking, ScrollView, Text, View } from 'react-native';
 
 import type { LineController, LineState } from '../line';
 import { colors, type } from '../theme';
@@ -8,7 +8,7 @@ import { RINGTONES, ringtoneLabel, type RingtoneId } from '../ringtones';
 import { THEME_MODES, type ThemeMode } from '../settings';
 import { Button, Field, Header, Notice, PageHeader, Section, Segmented, SettingRow, ToggleRow } from '../ui';
 
-type Page = null | 'password' | 'blocked' | 'background' | 'ringtone';
+type Page = null | 'password' | 'blocked' | 'background' | 'ringtone' | 'delete';
 
 const VERSION = Constants.expoConfig?.version ?? '';
 
@@ -30,6 +30,7 @@ export function SettingsScreen({
   const back = () => setPage(null);
 
   if (page === 'password') return <PasswordPage controller={controller} onBack={back} />;
+  if (page === 'delete') return <DeletePage controller={controller} onBack={back} />;
   if (page === 'blocked') return <BlockedPage controller={controller} s={s} onBack={back} />;
   if (page === 'background') return <BackgroundPage controller={controller} s={s} onBack={back} />;
   if (page === 'ringtone') return <RingtonePage controller={controller} s={s} onBack={back} />;
@@ -45,7 +46,8 @@ export function SettingsScreen({
         <Section title="Account">
           <SettingRow title={s.me ?? ''} caption="Signed in" />
           <SettingRow title="Change password" onPress={() => setPage('password')} />
-          <SettingRow title="Sign out" danger last onPress={onSignOut} />
+          <SettingRow title="Sign out" danger onPress={onSignOut} />
+          <SettingRow title="Delete account" caption="Removes your account and call list for good" danger last onPress={() => setPage('delete')} />
         </Section>
 
         <Section title="Appearance" note="System follows your phone's light or dark mode.">
@@ -101,6 +103,7 @@ export function SettingsScreen({
         <Section title="About">
           <SettingRow title="Server" caption={s.server.replace(/^https?:\/\//, '')} />
           <SettingRow title="Version" caption={VERSION} />
+          <SettingRow title="Privacy policy" onPress={() => void Linking.openURL(`${s.server.replace(/\/+$/, '')}/privacy`).catch(() => {})} />
           <SettingRow
             title="Last call setup"
             caption={
@@ -152,6 +155,45 @@ function PasswordPage({ controller, onBack }: { controller: LineController; onBa
       ) : null}
       <Button label={busy ? 'Saving…' : 'Save password'} disabled={busy || !current || !next || !again} onPress={save} />
       <Text style={[type.caption, { marginTop: 14 }]}>Other phones that are already signed in stay signed in.</Text>
+    </ScrollView>
+  );
+}
+
+/* ---------- Delete account ---------- */
+function DeletePage({ controller, onBack }: { controller: LineController; onBack: () => void }) {
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  const remove = async () => {
+    setBusy(true);
+    setError('');
+    const r = await controller.deleteAccount(password);
+    setBusy(false);
+    if (!r.ok) setError(r.message); // on success the app is already back at the sign-in screen
+  };
+
+  return (
+    <ScrollView contentContainerStyle={{ paddingHorizontal: 22, paddingTop: 14, paddingBottom: 40 }} keyboardShouldPersistTaps="handled">
+      <PageHeader title="Delete account" onBack={onBack} />
+      <Text style={[type.body, { marginBottom: 12 }]}>
+        This removes your account, your contacts and blocked list, your call list and the notification address of this phone. It cannot be undone, and your username becomes free for anyone to take.
+      </Text>
+      <Text style={[type.caption, { marginBottom: 18 }]}>
+        Other people's own call lists may still show your username next to calls you had with them.
+      </Text>
+      <Field label="Your password" value={password} onChangeText={setPassword} secureTextEntry textContentType="password" error={error} />
+      <Button
+        label={busy ? 'Deleting…' : 'Delete my account'}
+        kind="danger"
+        disabled={busy || !password}
+        onPress={() =>
+          Alert.alert('Delete this account?', 'This cannot be undone.', [
+            { text: 'Keep my account', style: 'cancel' },
+            { text: 'Delete', style: 'destructive', onPress: () => void remove() },
+          ])
+        }
+      />
     </ScrollView>
   );
 }

@@ -19,7 +19,7 @@ export function QrCode({ value, size = 260 }: { value: string; size?: number }) 
     <View
       accessible
       accessibilityLabel="QR code with your Line link"
-      style={{ width: side, height: side, backgroundColor: '#F3EBD9' }}
+      style={{ width: side, height: side, backgroundColor: '#F4F8FB' }}
     >
       {runs.map((run) => (
         <View
@@ -30,7 +30,7 @@ export function QrCode({ value, size = 260 }: { value: string; size?: number }) 
             top: (run.row + QUIET_ZONE) * cell,
             width: run.len * cell,
             height: cell,
-            backgroundColor: '#0B1F1B',
+            backgroundColor: '#0D1424',
           }}
         />
       ))}

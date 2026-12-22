@@ -1059,6 +1059,23 @@ export class LineController {
     }
   }
 
+  /**
+   * Deletes the signed-in account for good, after asking the server to check the password.
+   * On success the phone is signed out and the sign-in screen says so.
+   */
+  async deleteAccount(password: string): Promise<{ ok: boolean; message: string }> {
+    if (!this.state.me) return { ok: false, message: 'Sign in first.' };
+    if (!password) return { ok: false, message: 'Enter your password to delete the account.' };
+    try {
+      const res = await this.api('POST', '/api/account/delete', { password });
+      if (!res.ok) return { ok: false, message: res.data.error || `The account was not deleted (${res.status}).` };
+      this.logout('Your account was deleted.', false);
+      return { ok: true, message: 'Your account was deleted.' };
+    } catch {
+      return { ok: false, message: 'Could not reach the server.' };
+    }
+  }
+
   showNotice(text: string) {
     if (this.noticeTimer) clearTimeout(this.noticeTimer);
     this.noticeTimer = null;

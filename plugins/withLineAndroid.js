@@ -84,7 +84,7 @@ function withNightSplash(config) {
   return withAndroidColors(config, (mod) => {
     mod.modResults = AndroidConfig.Colors.assignColorValue(mod.modResults, {
       name: 'splashscreen_background',
-      value: '#0B1F1B',
+      value: '#0D1424',
     });
     return mod;
   });

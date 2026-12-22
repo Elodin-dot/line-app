@@ -27,10 +27,13 @@ the Expo starter template, which wrongly said to use Expo Router. Line does not 
 - **Colours come from `src/theme.ts` at the moment they are drawn.** The app has a light and a dark theme.
   Never copy a colour into a constant at the top of a file; read `colors.x` inside the component, or build
   the styles with `themed(() => StyleSheet.create({...}))` as `src/ui.tsx` does. The QR code is the one
-  exception: it is always dark on ivory so scanners can read it.
+  exception: it is always dark navy on frost white so scanners can read it.
 - **Calls join their room while ringing** (`startWarm` in `src/line.ts`) and only start audio on answer.
   Keep it that way: starting the audio session or microphone while ringing changes the ringtone volume and
   shows the microphone indicator.
 - **Ringtones:** to add one, put `tone_<name>.wav` in `assets/sounds/ringtones/` (lower case letters, digits and
   underscores; 3 to 5 seconds, ending in silence), add it to `src/ringtones.ts` and to `RINGTONE_FILES` in
   `src/platform.ts`. `test/ringtones.test.ts` checks the files.
+- **Releases:** `npx eas-cli build --profile production --platform android` makes the Play Store bundle; read
+  `PLAY-STORE.md` first. Do not change `appVersionSource` away from `remote`.
+- **Icons:** edit `tools/make-icons.py` and run it; do not edit the PNGs by hand.

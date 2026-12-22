@@ -23,7 +23,7 @@ export function MyCodeScreen({ controller, s, onBack }: { controller: LineContro
     <ScrollView contentContainerStyle={{ padding: 22, paddingBottom: 40 }}>
       <PageHeader title="My code" onBack={onBack} backLabel="Add people" />
       <View style={{ alignItems: 'center', marginTop: 8 }}>
-        <View style={{ padding: 6, borderRadius: 14, backgroundColor: '#F3EBD9' }}>
+        <View style={{ padding: 6, borderRadius: 14, backgroundColor: '#F4F8FB' }}>
           <QrCode value={link} size={270} />
         </View>
         <Text style={[type.callName, { fontSize: 30, marginTop: 22 }]} numberOfLines={1}>

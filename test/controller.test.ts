@@ -691,6 +691,29 @@ test('change password: checks the input, the current password, and then the new 
   assert.ok(await later.c.signIn('login', 'Pia', 'a-new-password'));
 });
 
+test('delete account: needs the password, signs the phone out, and the name stops working', async () => {
+  const p = phone();
+  assert.equal(await p.c.loadConfig(), true);
+  assert.ok(await p.c.signIn('signup', 'Quin', PW, INVITE));
+  await until(() => p.c.getState().banner === null, 'connected');
+
+  assert.equal((await p.c.deleteAccount('')).ok, false);
+  const wrong = await p.c.deleteAccount('not-my-password');
+  assert.equal(wrong.ok, false);
+  assert.match(wrong.message, /not right/);
+  assert.equal(p.c.getState().me, 'Quin'); // a wrong password must not sign the person out
+
+  const done = await p.c.deleteAccount(PW);
+  assert.deepEqual(done, { ok: true, message: 'Your account was deleted.' });
+  assert.equal(p.c.getState().me, null);
+  assert.equal(p.c.getState().loginError, 'Your account was deleted.');
+
+  const later = phone();
+  assert.equal(await later.c.loadConfig(), true);
+  assert.equal(await later.c.signIn('login', 'Quin', PW), null); // the account is gone
+  assert.ok(await later.c.signIn('signup', 'Quin', PW, INVITE)); // and the name can be used again
+});
+
 test('screen off at the ear: on while calling or talking, off on speaker, off when the call ends, and it follows the setting', async () => {
   const a = await signedIn('Daniel');
   const b = await signedIn('Moses');

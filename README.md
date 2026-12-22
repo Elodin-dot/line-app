@@ -98,10 +98,10 @@ app opens straight onto a ringing call.
 
 ## V4: new look, icon, settings
 
-- **Look:** night green and brass, with Marcellus for headings and Hanken Grotesk for text. Every colour and
+- **Look:** deep navy and frost blue (Quantum Frost), with Marcellus for headings and Hanken Grotesk for text. Every colour and
   font is in `src/theme.ts`; the font files are in `assets/fonts` (SIL Open Font License, texts included).
 - **Screens:** `src/screens/` (sign in, the four tabs, Settings, call screens) and shared pieces in `src/ui.tsx`.
-- **Icon:** a brass "L" whose foot sends out signal arcs, on deep green. The images are in `assets/`.
+- **Icon:** a frost-white "L" whose foot sends out signal arcs, on deep navy; `python3 tools/make-icons.py` redraws every icon. The images are in `assets/`.
 - **Settings tab:** account (change password, sign out), calls (ringtone and vibration while the app is
   open, keep the screen on, show response time), blocked people, ring-when-closed help and the test call,
   and an About section.
@@ -144,8 +144,8 @@ app opens straight onto a ringing call.
   cancellation switches it; off uses the phone's basic filter. If Krisp cannot start, the basic filter is
   switched back on, so your voice is never left unfiltered. The package needs an `overrides` entry in
   `package.json` (its peer range predates the library version used here); do not remove it.
-- **Appearance.** Settings > Appearance: System, Light or Dark. Light is warm ivory with deep green ink;
-  Dark is the original night green. Colours live in `src/theme.ts` as two palettes.
+- **Appearance.** Settings > Appearance: System, Light or Dark. Light is frost white with navy ink;
+  Dark is deep navy. Colours live in `src/theme.ts` as two palettes.
 - **Package files changed.** Copy `package.json` and `package-lock.json` from this release and do not run
   `npm install` (the cloud build uses `npm ci`).
 
@@ -166,3 +166,16 @@ app opens straight onto a ringing call.
 - The five new tones are original and made by `tools/make-ringtones.py` (needs Python and numpy); run it to
   change them. Each file is in `assets/sounds/ringtones/` and `plugins/withLineAndroid.js` copies them into
   the Android app.
+
+
+## V7: Quantum Frost, delete account, Play Store
+
+- **New look:** `src/theme.ts` has the six Quantum Frost colours in a dark and a light palette (the accent
+  key is still called `brass`). The icon, adaptive icon, monochrome icon, splash and favicon were redrawn.
+- **Settings, Account, Delete account:** asks for the password, then removes the account on the server and
+  signs the phone out. Settings, About, Privacy policy opens the server's `/privacy` page.
+- **`eas.json`:** a `production` profile builds an Android App Bundle and raises the version number by
+  itself (EAS keeps it on its server, `appVersionSource: remote`). `preview` still makes the installable APK.
+- **Play Store:** see `PLAY-STORE.md`.
+- **Plain `http://` server addresses no longer connect.** The Android app now blocks cleartext traffic
+  (`usesCleartextTraffic: false` in `app.json`). The live server is HTTPS, so nothing changes for users.

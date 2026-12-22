@@ -2,15 +2,15 @@
   "expo": {
     "name": "Line",
     "slug": "line-app",
-    "version": "4.3.1",
+    "version": "5.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
-    "backgroundColor": "#0B1F1B",
+    "backgroundColor": "#0D1424",
     "android": {
       "package": "ng.name.projectline.line",
       "versionCode": 1,
       "adaptiveIcon": {
-        "backgroundColor": "#0B2A24",
+        "backgroundColor": "#0D1424",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
@@ -60,7 +60,7 @@
         "expo-build-properties",
         {
           "android": {
-            "usesCleartextTraffic": true
+            "usesCleartextTraffic": false
           }
         }
       ]
